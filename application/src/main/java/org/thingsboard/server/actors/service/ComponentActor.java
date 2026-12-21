@@ -53,7 +53,10 @@ public abstract class ComponentActor<T extends EntityId, P extends ComponentMsgP
         try {
             log.debug("[{}][{}][{}] Starting processor.", tenantId, id, id.getEntityType());
             processor.start(ctx);
-            logLifecycleEvent(ComponentLifecycleEvent.STARTED);
+            if (!processor.isStartPending()) {
+                // an asynchronous start records its own STARTED event once it finishes
+                logLifecycleEvent(ComponentLifecycleEvent.STARTED);
+            }
             if (systemContext.isStatisticsEnabled()) {
                 scheduleStatsPersistTick();
             }

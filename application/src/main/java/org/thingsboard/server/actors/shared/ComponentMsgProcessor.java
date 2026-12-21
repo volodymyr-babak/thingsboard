@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright The ThingsBoard Authors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Modifications Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.server.actors.shared;
 
 import lombok.extern.slf4j.Slf4j;
@@ -40,6 +41,10 @@ public abstract class ComponentMsgProcessor<T extends EntityId> extends Abstract
     public abstract void stop(TbActorCtx context) throws Exception;
 
     public abstract void onPartitionChangeMsg(PartitionChangeMsg msg) throws Exception;
+
+    public boolean isStartPending() {
+        return false;
+    }
 
     public void onCreated(TbActorCtx context) throws Exception {
         start(context);

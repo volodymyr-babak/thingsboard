@@ -747,6 +747,10 @@ public class ActorSystemContext {
     @Getter
     private long ruleNodeInitRetryMaxDelayMs;
 
+    @Value("${actors.rule.node.init_timeout_ms:60000}")
+    @Getter
+    private long ruleNodeInitTimeoutMs;
+
     @Value("${actors.statistics.enabled:true}")
     @Getter
     private boolean statisticsEnabled;

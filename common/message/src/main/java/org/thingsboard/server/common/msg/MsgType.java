@@ -111,6 +111,11 @@ public enum MsgType {
      */
     RULE_NODE_INIT_RETRY_MSG,
 
+    /**
+     * Self-message with the result of a rule node's asynchronous initialization.
+     */
+    RULE_NODE_INIT_RESULT_MSG,
+
     STATS_PERSIST_MSG,
 
     /**

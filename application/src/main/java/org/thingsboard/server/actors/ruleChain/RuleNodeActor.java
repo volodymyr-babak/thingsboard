@@ -89,6 +89,9 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             case RULE_NODE_INIT_RETRY_MSG:
                 onInitRetryMsg();
                 break;
+            case RULE_NODE_INIT_RESULT_MSG:
+                onInitResultMsg((RuleNodeInitResultMsg) msg);
+                break;
             default:
                 return false;
         }
@@ -103,6 +106,25 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             logAndPersist("onInitRetry", e);
         }
         logStartedIfRecovered(recovering);
+    }
+
+    // An asynchronous start records its lifecycle event here, when it finishes, instead of when start() returns
+    private void onInitResultMsg(RuleNodeInitResultMsg msg) {
+        boolean wasPending = processor.isStartPending();
+        try {
+            processor.onInitResult(msg);
+        } catch (Exception e) {
+            logAndPersist("onInit", e);
+            logLifecycleEvent(ComponentLifecycleEvent.STARTED, e);
+            if (!processor.isInitRetryScheduled()) {
+                // not retried (unrecoverable, or retries disabled): the node stays down until the rule chain is saved
+                processNotificationRule(ComponentLifecycleEvent.STARTED, e);
+            }
+            return;
+        }
+        if (wasPending && processor.isNodeStarted()) {
+            logLifecycleEvent(ComponentLifecycleEvent.STARTED, null);
+        }
     }
 
     @Override

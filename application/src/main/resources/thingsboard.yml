@@ -692,6 +692,9 @@ actors:
         initial_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_INITIAL_DELAY_MS:5000}"
         # Maximum delay between retries in milliseconds
         max_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_MAX_DELAY_MS:60000}"
+      # Maximum time in milliseconds for a rule node's asynchronous initialization (TbNode.initAsync) to complete.
+      # After that it counts as a failed start and is retried like any other recoverable failure. 0 disables the limit
+      init_timeout_ms: "${ACTORS_RULE_NODE_INIT_TIMEOUT_MS:60000}"
     transaction:
       # Size of queues that store messages for transaction rule nodes
       queue_size: "${ACTORS_RULE_TRANSACTION_QUEUE_SIZE:15000}"
