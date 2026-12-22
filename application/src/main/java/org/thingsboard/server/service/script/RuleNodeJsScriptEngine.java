@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 public class RuleNodeJsScriptEngine extends RuleNodeScriptEngine<JsInvokeService, JsonNode> {
 
@@ -33,6 +34,10 @@ public class RuleNodeJsScriptEngine extends RuleNodeScriptEngine<JsInvokeService
 
     public RuleNodeJsScriptEngine(TenantId tenantId, JsInvokeService scriptInvokeService, ScriptType scriptType, String script, String... argNames) {
         super(tenantId, scriptInvokeService, scriptType, script, argNames);
+    }
+
+    public RuleNodeJsScriptEngine(TenantId tenantId, JsInvokeService scriptInvokeService, UUID scriptId) {
+        super(tenantId, scriptInvokeService, scriptId);
     }
 
     @Override

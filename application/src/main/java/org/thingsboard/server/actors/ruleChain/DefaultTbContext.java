@@ -6,6 +6,9 @@ package org.thingsboard.server.actors.ruleChain;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.util.concurrent.FutureCallback;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.channel.EventLoopGroup;
 import lombok.extern.slf4j.Slf4j;
 import org.bouncycastle.util.Arrays;
@@ -36,6 +39,8 @@ import org.thingsboard.rule.engine.api.notification.SlackService;
 import org.thingsboard.rule.engine.api.sms.SmsSenderFactory;
 import org.thingsboard.rule.engine.util.TenantIdLoader;
 import org.thingsboard.script.api.ScriptType;
+import org.thingsboard.script.api.js.JsInvokeService;
+import org.thingsboard.script.api.tbel.TbelInvokeService;
 import org.thingsboard.server.actors.ActorSystemContext;
 import org.thingsboard.server.cluster.TbClusterService;
 import org.thingsboard.server.common.adaptor.JsonConverter;
@@ -146,6 +151,7 @@ import org.thingsboard.server.queue.TbQueueCallback;
 import org.thingsboard.server.queue.common.SimpleTbQueueCallback;
 import org.thingsboard.server.service.executors.PubSubRuleNodeExecutorProvider;
 import org.thingsboard.server.service.script.RuleNodeJsScriptEngine;
+import org.thingsboard.server.service.script.RuleNodeScriptEngine;
 import org.thingsboard.server.service.script.RuleNodeTbelScriptEngine;
 
 import java.util.Collections;
@@ -668,20 +674,14 @@ public class DefaultTbContext implements TbContext, TbPeContext {
         return new RuleNodeJsScriptEngine(getTenantId(), mainCtx.getJsInvokeService(), script, argNames);
     }
 
-    private ScriptEngine createJsScriptEngine(String script, ScriptType scriptType, String... argNames) {
-        return new RuleNodeJsScriptEngine(getTenantId(), mainCtx.getJsInvokeService(), scriptType, script, argNames);
-    }
-
-    private ScriptEngine createTbelScriptEngine(String script, ScriptType scriptType, String... argNames) {
-        if (mainCtx.getTbelInvokeService() == null) {
-            throw new RuntimeException("TBEL execution is disabled!");
-        }
-        return new RuleNodeTbelScriptEngine(getTenantId(), mainCtx.getTbelInvokeService(), scriptType, script, argNames);
-    }
-
     @Override
     public ScriptEngine createScriptEngine(ScriptLanguage scriptLang, String script, String... argNames) {
         return createScriptEngine(scriptLang, ScriptType.RULE_NODE_SCRIPT, script, argNames);
+    }
+
+    @Override
+    public ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
+        return createScriptEngineAsync(scriptLang, ScriptType.RULE_NODE_SCRIPT, script, argNames);
     }
 
     @Override
@@ -690,21 +690,33 @@ public class DefaultTbContext implements TbContext, TbPeContext {
     }
 
     public ScriptEngine createScriptEngine(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
+        return RuleNodeScriptEngine.await(createScriptEngineAsync(scriptLang, scriptType, script, argNames));
+    }
+
+    // The only place that picks the language and validates the script; compiles without waiting
+    private ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
         if (scriptLang == null) {
             scriptLang = ScriptLanguage.JS;
         }
         if (StringUtils.isBlank(script)) {
             throw new RuntimeException(scriptLang.name() + " script is blank!");
         }
+        TenantId tenantId = getTenantId();
         switch (scriptLang) {
-            case JS:
-                return createJsScriptEngine(script, scriptType, argNames);
-            case TBEL:
-                if (Arrays.isNullOrEmpty(argNames)) {
-                    return createTbelScriptEngine(script, scriptType, "msg", "metadata", "msgType");
-                } else {
-                    return createTbelScriptEngine(script, scriptType, argNames);
+            case JS: {
+                JsInvokeService js = mainCtx.getJsInvokeService();
+                return Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, js, scriptType, script, argNames),
+                        scriptId -> new RuleNodeJsScriptEngine(tenantId, js, scriptId), MoreExecutors.directExecutor());
+            }
+            case TBEL: {
+                TbelInvokeService tbel = mainCtx.getTbelInvokeService();
+                if (tbel == null) {
+                    throw new RuntimeException("TBEL execution is disabled!");
                 }
+                String[] tbelArgNames = Arrays.isNullOrEmpty(argNames) ? new String[]{"msg", "metadata", "msgType"} : argNames;
+                return Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, tbel, scriptType, script, tbelArgNames),
+                        scriptId -> new RuleNodeTbelScriptEngine(tenantId, tbel, scriptId), MoreExecutors.directExecutor());
+            }
             default:
                 throw new RuntimeException("Unsupported script language: " + scriptLang.name());
         }

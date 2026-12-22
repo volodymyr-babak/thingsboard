@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.api;
 
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import io.netty.channel.EventLoopGroup;
 import org.thingsboard.common.util.ExecutorProvider;
 import org.thingsboard.common.util.ListeningExecutor;
@@ -381,6 +383,15 @@ public interface TbContext {
     ScriptEngine createJsScriptEngine(String script, String... argNames);
 
     ScriptEngine createScriptEngine(ScriptLanguage scriptLang, String script, String... argNames);
+
+    /**
+     * Creates a script engine without waiting for the script to compile, for {@link TbNode#initAsync}: with the remote
+     * JS executor the compilation is a round trip to the executor. The future completes on the script service's thread;
+     * chain only cheap, non-blocking work to it. The default implementation compiles synchronously.
+     */
+    default ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
+        return Futures.immediateFuture(createScriptEngine(scriptLang, script, argNames));
+    }
 
     EventService getEventService();
 

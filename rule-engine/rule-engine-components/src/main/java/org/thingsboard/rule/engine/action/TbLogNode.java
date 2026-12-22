@@ -5,6 +5,7 @@ package org.thingsboard.rule.engine.action;
 
 import com.google.common.util.concurrent.FutureCallback;
 import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import lombok.extern.slf4j.Slf4j;
 import org.checkerframework.checker.nullness.qual.NonNull;
@@ -43,13 +44,30 @@ public class TbLogNode implements TbNode {
 
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
-        var config = TbNodeUtils.convert(configuration, TbLogNodeConfiguration.class);
-        standard = isStandard(config);
-        scriptEngine = standard ? null : createScriptEngine(ctx, config);
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
     }
 
-    ScriptEngine createScriptEngine(TbContext ctx, TbLogNodeConfiguration config) {
-        return ctx.createScriptEngine(config.getScriptLang(),
+    // A custom script compiles without holding the actor thread (with the remote JS executor it's a round trip);
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        var config = TbNodeUtils.convert(configuration, TbLogNodeConfiguration.class);
+        standard = isStandard(config);
+        if (standard) {
+            scriptEngine = null;
+            return Futures.immediateVoidFuture();
+        }
+        return Futures.transform(
+                createScriptEngineAsync(ctx, config),
+                engine -> {
+                    scriptEngine = engine;
+                    return null;
+                    },
+                MoreExecutors.directExecutor()
+        );
+    }
+
+    ListenableFuture<ScriptEngine> createScriptEngineAsync(TbContext ctx, TbLogNodeConfiguration config) {
+        return ctx.createScriptEngineAsync(config.getScriptLang(),
                 ScriptLanguage.TBEL.equals(config.getScriptLang()) ? config.getTbelScript() : config.getJsScript());
     }
 

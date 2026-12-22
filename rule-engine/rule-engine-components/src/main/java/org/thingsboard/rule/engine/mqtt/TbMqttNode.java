@@ -38,7 +38,6 @@ import org.thingsboard.server.common.msg.TbMsgMetaData;
 
 import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 @RuleNode(
@@ -65,17 +64,7 @@ public class TbMqttNode extends TbAbstractExternalNode {
     // Blocking variant, for callers that need the node ready on return; the rule engine uses initAsync
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
-        try {
-            initAsync(ctx, configuration).get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new TbNodeException(e);
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof TbNodeException tbNodeException) {
-                throw tbNodeException;
-            }
-            throw new TbNodeException(e.getCause() instanceof Exception cause ? cause : e);
-        }
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
     }
 
     @Override

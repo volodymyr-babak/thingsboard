@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: Copyright The ThingsBoard Authors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Modifications Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.api.util;
 
 import com.fasterxml.jackson.core.io.JsonStringEncoder;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.common.util.concurrent.ListenableFuture;
 import org.thingsboard.common.util.JacksonUtil;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
@@ -15,6 +17,7 @@ import org.thingsboard.server.common.msg.TbMsgMetaData;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -22,6 +25,24 @@ public final class TbNodeUtils {
 
     private TbNodeUtils() {
         throw new IllegalStateException("Utility class");
+    }
+
+    /**
+     * Waits for a node's {@code initAsync} and throws its failure as a TbNodeException, as a synchronous init would:
+     * the blocking {@code init} of a node that initializes asynchronously.
+     */
+    public static void awaitInit(ListenableFuture<Void> init) throws TbNodeException {
+        try {
+            init.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new TbNodeException(e);
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof TbNodeException tbNodeException) {
+                throw tbNodeException;
+            }
+            throw new TbNodeException(e.getCause() instanceof Exception cause ? cause : e);
+        }
     }
 
     private static final Pattern DATA_PATTERN = Pattern.compile("(\\$\\[)(.*?)(])");

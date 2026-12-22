@@ -6,6 +6,7 @@ package org.thingsboard.rule.engine.action;
 import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.util.concurrent.FluentFuture;
+import com.google.common.util.concurrent.Futures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -201,7 +202,7 @@ class TbClearAlarmNodeTest {
             config.setAlarmDetailsBuildJs("DETAILS");
             TbNodeConfiguration nodeConfiguration = new TbNodeConfiguration(JacksonUtil.valueToTree(config));
 
-            when(ctxMock.createScriptEngine(ScriptLanguage.JS, "DETAILS")).thenReturn(alarmDetailsScriptMock);
+            when(ctxMock.createScriptEngineAsync(ScriptLanguage.JS, "DETAILS")).thenReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
             when(ctxMock.getTenantId()).thenReturn(tenantId);
             when(ctxMock.getAlarmService()).thenReturn(alarmServiceMock);

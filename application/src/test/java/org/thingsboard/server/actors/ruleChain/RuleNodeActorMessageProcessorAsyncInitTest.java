@@ -26,6 +26,7 @@ import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.notification.NotificationRuleProcessor;
 import org.thingsboard.server.dao.rule.RuleChainService;
 import org.thingsboard.server.service.component.ComponentDiscoveryService;
+import org.thingsboard.server.service.executors.ExternalCallExecutorService;
 
 import java.util.List;
 import java.util.Optional;
@@ -41,6 +42,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -83,6 +85,13 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
         when(systemContext.getRuleNodeInitRetryInitialDelayMs()).thenReturn(5000L);
         when(systemContext.getRuleNodeInitRetryMaxDelayMs()).thenReturn(60000L);
         when(systemContext.getRuleNodeInitTimeoutMs()).thenReturn(INIT_TIMEOUT_MS);
+        // destroys a cancelled start's node off the completing thread; run it inline in the tests
+        ExternalCallExecutorService externalCallExecutor = mock(ExternalCallExecutorService.class);
+        doAnswer(invocation -> {
+            invocation.getArgument(0, Runnable.class).run();
+            return null;
+        }).when(externalCallExecutor).execute(any());
+        when(systemContext.getExternalCallExecutorService()).thenReturn(externalCallExecutor);
     }
 
     @Test

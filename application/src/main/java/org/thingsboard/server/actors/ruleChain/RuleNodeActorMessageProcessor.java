@@ -282,8 +282,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         TbNode node = pendingNode;
         ListenableFuture<Void> init = pendingInit;
         pendingNode = null;
-        pendingInit = null; // a result that still arrives finds no pending start, or a newer generation, and is ignored
-        init.addListener(() -> destroyQuietly(node), MoreExecutors.directExecutor());
+        pendingInit = null;
+        init.addListener(() -> destroyQuietly(node), systemContext.getExternalCallExecutorService());
         init.cancel(false);
     }
 

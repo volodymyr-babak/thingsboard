@@ -32,19 +32,43 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
     private final TenantId tenantId;
 
     public RuleNodeScriptEngine(TenantId tenantId, T scriptInvokeService, ScriptType scriptType, String script, String... argNames) {
+        this(tenantId, scriptInvokeService, await(compileAsync(tenantId, scriptInvokeService, scriptType, script, argNames)));
+    }
+
+    protected RuleNodeScriptEngine(TenantId tenantId, T scriptInvokeService, UUID scriptId) {
         this.tenantId = tenantId;
         this.scriptInvokeService = scriptInvokeService;
-        try {
-            scriptId = this.scriptInvokeService.eval(tenantId, scriptType, script, argNames).get();
-        } catch (Exception e) {
-            Throwable t = e;
-            if (e instanceof ExecutionException) {
-                t = e.getCause();
-            }
-            if (t instanceof TbScriptException scriptException) {
+        this.scriptId = scriptId;
+    }
+
+    /**
+     * Compiles the script without waiting for it: with the remote JS executor the compilation is a round trip to the
+     * executor. The future completes on the script service's thread, and fails with the script service's
+     * {@link TbScriptException} (a compilation error is unrecoverable, a timeout is not) or a RuntimeException.
+     * Cancelling it cancels the compilation, so nothing is left to release.
+     */
+    public static ListenableFuture<UUID> compileAsync(TenantId tenantId, ScriptInvokeService scriptInvokeService,
+                                                      ScriptType scriptType, String script, String... argNames) {
+        return Futures.catching(scriptInvokeService.eval(tenantId, scriptType, script, argNames), Exception.class, e -> {
+            if (e instanceof TbScriptException scriptException) {
                 throw scriptException;
             }
-            throw new RuntimeException("Unexpected error when creating script engine: " + t.getMessage(), t);
+            throw new RuntimeException("Unexpected error when creating script engine: " + e.getMessage(), e);
+        }, directExecutor());
+    }
+
+    // Waits for a compilation and throws its failure unwrapped, as the blocking constructor always did
+    public static <V> V await(ListenableFuture<V> future) {
+        try {
+            return future.get();
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException cause) {
+                throw cause;
+            }
+            throw new RuntimeException("Unexpected error when creating script engine: " + e.getCause().getMessage(), e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException("Unexpected error when creating script engine: " + e.getMessage(), e);
         }
     }
 

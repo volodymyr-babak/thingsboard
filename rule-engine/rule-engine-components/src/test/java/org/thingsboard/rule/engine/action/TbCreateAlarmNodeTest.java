@@ -6,6 +6,7 @@ package org.thingsboard.rule.engine.action;
 import com.datastax.oss.driver.api.core.uuid.Uuids;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.util.concurrent.FluentFuture;
+import com.google.common.util.concurrent.Futures;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -231,7 +232,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, TbAbstractAlarmNodeConfiguration.ALARM_DETAILS_BUILD_TBEL_TEMPLATE)).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, TbAbstractAlarmNodeConfiguration.ALARM_DETAILS_BUILD_TBEL_TEMPLATE)).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -406,7 +407,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.JS, config.getAlarmDetailsBuildJs())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.JS, config.getAlarmDetailsBuildJs())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -606,7 +607,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -784,7 +785,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -981,7 +982,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -1170,7 +1171,7 @@ class TbCreateAlarmNodeTest {
                         .data(answer.getArgument(4, String.class))
                         .build()
                 );
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
 
         // node initialization
         nodeSpy.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
@@ -1236,7 +1237,7 @@ class TbCreateAlarmNodeTest {
 
         given(ctxMock.getTenantId()).willReturn(tenantId);
         given(ctxMock.getAlarmService()).willReturn(alarmServiceMock);
-        given(ctxMock.createScriptEngine(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(alarmDetailsScriptMock);
+        given(ctxMock.createScriptEngineAsync(ScriptLanguage.TBEL, config.getAlarmDetailsBuildTbel())).willReturn(Futures.immediateFuture(alarmDetailsScriptMock));
         given(alarmServiceMock.findLatestActiveByOriginatorAndTypeAsync(tenantId, msgOriginator, config.getAlarmType())).willReturn(FluentFuture.from(immediateFuture(null)));
 
         var expectedException = new ExecutionException("Failed to execute script.", new RuntimeException("Something went wrong!"));
