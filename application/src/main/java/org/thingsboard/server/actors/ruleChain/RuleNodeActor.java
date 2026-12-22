@@ -29,7 +29,7 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
     private final RuleNodeId ruleNodeId;
     // Rule node already loaded by the parent rule chain actor; null means the processor reads it from the database
     private RuleNode preloadedRuleNode;
-    private int failedStarts;
+    private int failedMailboxInitAttempts;
 
     private RuleNodeActor(ActorSystemContext systemContext, TenantId tenantId,
                           RuleChainId ruleChainId, String ruleChainName, RuleNodeId ruleNodeId, RuleNode preloadedRuleNode) {
@@ -54,8 +54,8 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
         try {
             super.initProcessor(ctx);
         } catch (TbActorException e) {
-            failedStarts++;
-            if (failedStarts >= handOverToNodeAttempt() && processor != null
+            failedMailboxInitAttempts++;
+            if (failedMailboxInitAttempts >= handOverToNodeAttempt() && processor != null
                     && e.getCause() instanceof Exception cause && processor.scheduleInitRetry(cause)) {
                 processNotificationRule(ComponentLifecycleEvent.STARTED, cause);
                 if (systemContext.isStatisticsEnabled()) {
