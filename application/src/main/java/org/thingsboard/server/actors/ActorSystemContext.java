@@ -150,6 +150,7 @@ import org.thingsboard.server.service.executors.DbCallbackExecutorService;
 import org.thingsboard.server.service.executors.ExternalCallExecutorService;
 import org.thingsboard.server.service.executors.NotificationExecutorService;
 import org.thingsboard.server.service.executors.PubSubRuleNodeExecutorProvider;
+import org.thingsboard.server.service.executors.RuleNodeInitExecutor;
 import org.thingsboard.server.service.executors.SharedEventLoopGroupService;
 import org.thingsboard.server.service.integration.PlatformIntegrationService;
 import org.thingsboard.server.service.integration.TbIntegrationDownlinkService;
@@ -439,6 +440,10 @@ public class ActorSystemContext {
     @Autowired
     @Getter
     private ExternalCallExecutorService externalCallExecutorService;
+
+    @Autowired
+    @Getter
+    private RuleNodeInitExecutor ruleNodeInitExecutor;
 
     @Autowired
     @Getter
@@ -747,7 +752,7 @@ public class ActorSystemContext {
     @Getter
     private long ruleNodeInitRetryMaxDelayMs;
 
-    @Value("${actors.rule.node.init_timeout_ms:60000}")
+    @Value("${actors.rule.node.init_timeout_ms:120000}")
     @Getter
     private long ruleNodeInitTimeoutMs;
 

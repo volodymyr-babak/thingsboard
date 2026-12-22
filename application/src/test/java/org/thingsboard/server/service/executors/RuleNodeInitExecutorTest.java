@@ -1,0 +1,188 @@
+// SPDX-FileCopyrightText: Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: BUSL-1.1
+package org.thingsboard.server.service.executors;
+
+import com.google.common.util.concurrent.ListenableFuture;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.thingsboard.server.common.data.id.TenantId;
+
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+/**
+ * blocking rule node init steps run on virtual threads, within per-tenant and per-server limits, and can be cancelled.
+ */
+class RuleNodeInitExecutorTest {
+
+    private static final TenantId TENANT_A = TenantId.fromUUID(UUID.fromString("0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"));
+    private static final TenantId TENANT_B = TenantId.fromUUID(UUID.fromString("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"));
+
+    private RuleNodeInitExecutor executor;
+    private final CountDownLatch release = new CountDownLatch(1); // blocked steps wait for it, like a hanging connect
+
+    @AfterEach
+    void tearDown() {
+        release.countDown();
+        executor.stop();
+    }
+
+    @Test
+    void runsTheStepOnAVirtualThreadAndReturnsItsResult() throws Exception {
+        executor = new RuleNodeInitExecutor(4, 4);
+
+        ListenableFuture<String> result = executor.submit(TENANT_A, () ->
+                Thread.currentThread().isVirtual() ? "virtual" : "platform", value -> {});
+
+        assertThat(result.get(5, TimeUnit.SECONDS)).isEqualTo("virtual");
+    }
+
+    @Test
+    void stepFailureIsPassedThrough() {
+        executor = new RuleNodeInitExecutor(4, 4);
+
+        ListenableFuture<String> result = executor.submit(TENANT_A, () -> {
+            throw new IllegalStateException("Connection refused");
+        }, value -> {});
+
+        assertThatThrownBy(() -> result.get(5, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .cause().hasMessage("Connection refused");
+    }
+
+    @Test
+    void tenantOverItsLimitWaitsWithoutBlockingOtherTenants() throws Exception {
+        executor = new RuleNodeInitExecutor(10, 2);
+        AtomicInteger running = new AtomicInteger();
+
+        for (int i = 0; i < 3; i++) {
+            executor.submit(TENANT_A, () -> blockedStep(running), value -> {});
+        }
+        await().atMost(5, TimeUnit.SECONDS).until(() -> running.get() == 2);
+
+        // tenant A's third step waits for a permit, while tenant B is not held up
+        assertThat(executor.submit(TENANT_B, () -> "ok", value -> {}).get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+        assertThat(running.get()).isEqualTo(2);
+
+        release.countDown();
+        await().atMost(5, TimeUnit.SECONDS).until(() -> running.get() == 0);
+    }
+
+    @Test
+    void serverLimitHoldsAcrossTenants() throws Exception {
+        executor = new RuleNodeInitExecutor(2, 2);
+        AtomicInteger running = new AtomicInteger();
+
+        executor.submit(TENANT_A, () -> blockedStep(running), value -> {});
+        executor.submit(TENANT_A, () -> blockedStep(running), value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> running.get() == 2);
+
+        ListenableFuture<String> otherTenant = executor.submit(TENANT_B, () -> "ok", value -> {});
+        Thread.sleep(200);
+        assertThat(otherTenant.isDone()).isFalse(); // all server permits are taken
+
+        release.countDown();
+        assertThat(otherTenant.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+    }
+
+    @Test
+    void cancellingInterruptsTheRunningStepAndFreesItsPermits() throws Exception {
+        executor = new RuleNodeInitExecutor(1, 1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        CountDownLatch started = new CountDownLatch(1);
+
+        ListenableFuture<String> hanging = executor.submit(TENANT_A, () -> {
+            started.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                interrupted.set(true);
+                throw e;
+            }
+            return "connected";
+        }, value -> {});
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        hanging.cancel(false); // the framework cancels without interrupting; the executor interrupts the step itself
+
+        await().atMost(5, TimeUnit.SECONDS).untilTrue(interrupted);
+        // the only server and tenant permits are free again
+        assertThat(executor.submit(TENANT_A, () -> "next", value -> {}).get(5, TimeUnit.SECONDS)).isEqualTo("next");
+    }
+
+    @Test
+    void cancellingAWaitingStepMeansItNeverRuns() throws Exception {
+        executor = new RuleNodeInitExecutor(10, 1);
+        AtomicInteger running = new AtomicInteger();
+        AtomicBoolean secondRan = new AtomicBoolean();
+
+        executor.submit(TENANT_A, () -> blockedStep(running), value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> running.get() == 1);
+        ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> {
+            secondRan.set(true);
+            return "late";
+        }, value -> {});
+
+        waiting.cancel(false);
+        release.countDown();
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> running.get() == 0);
+        Thread.sleep(200);
+        assertThat(secondRan).isFalse();
+    }
+
+    @Test
+    void resultOfAStepThatCompletesAfterACancelIsDiscarded() throws Exception {
+        executor = new RuleNodeInitExecutor(4, 4);
+        List<String> discarded = new CopyOnWriteArrayList<>();
+        CountDownLatch started = new CountDownLatch(1);
+
+        ListenableFuture<String> result = executor.submit(TENANT_A, () -> {
+            started.countDown();
+            awaitIgnoringInterrupts(release); // e.g. a client that doesn't react to interrupts
+            return "connection";
+        }, discarded::add);
+        assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+
+        result.cancel(false);
+        release.countDown();
+
+        await().atMost(5, TimeUnit.SECONDS).until(() -> discarded.contains("connection"));
+    }
+
+    private String blockedStep(AtomicInteger running) throws InterruptedException {
+        running.incrementAndGet();
+        try {
+            release.await();
+            return "done";
+        } finally {
+            running.decrementAndGet();
+        }
+    }
+
+    private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        boolean interrupted = false;
+        while (true) {
+            try {
+                latch.await();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+}

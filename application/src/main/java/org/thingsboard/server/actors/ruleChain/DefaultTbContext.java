@@ -158,6 +158,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -682,6 +683,11 @@ public class DefaultTbContext implements TbContext, TbPeContext {
     @Override
     public ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
         return createScriptEngineAsync(scriptLang, ScriptType.RULE_NODE_SCRIPT, script, argNames);
+    }
+
+    @Override
+    public <T> ListenableFuture<T> executeBlockingInit(Callable<T> step, Consumer<T> onDiscard) {
+        return mainCtx.getRuleNodeInitExecutor().submit(getTenantId(), step, onDiscard);
     }
 
     @Override

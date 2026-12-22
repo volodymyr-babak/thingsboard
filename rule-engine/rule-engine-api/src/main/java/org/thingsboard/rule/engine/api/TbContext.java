@@ -82,6 +82,7 @@ import org.thingsboard.server.dao.widget.WidgetsBundleService;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -391,6 +392,20 @@ public interface TbContext {
      */
     default ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
         return Futures.immediateFuture(createScriptEngine(scriptLang, script, argNames));
+    }
+
+    /**
+     * Runs a blocking step of {@link TbNode#initAsync}, such as connecting to an external system, off the rule node's
+     * actor thread. Steps running at once are limited per tenant and per server, and a step may wait for
+     * its turn. Cancelling the future interrupts the step; if the step still completes, its result is passed to
+     * {@code onDiscard} to be closed. The default implementation runs the step on the calling thread.
+     */
+    default <T> ListenableFuture<T> executeBlockingInit(Callable<T> step, Consumer<T> onDiscard) {
+        try {
+            return Futures.immediateFuture(step.call());
+        } catch (Exception e) {
+            return Futures.immediateFailedFuture(e);
+        }
     }
 
     EventService getEventService();

@@ -1,0 +1,104 @@
+// SPDX-FileCopyrightText: Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: BUSL-1.1
+package org.thingsboard.server.service.executors;
+
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
+import com.google.common.util.concurrent.SettableFuture;
+import com.google.common.util.concurrent.Striped;
+import jakarta.annotation.PreDestroy;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.thingsboard.server.common.data.id.TenantId;
+
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
+import java.util.function.Consumer;
+
+/**
+ * Runs the blocking steps of rule node initialization off the rule nodes' actor threads, and is the one place where
+ * connects to external systems are limited: clients without an asynchronous API (RabbitMQ), and clients whose
+ * asynchronous connects nothing else limits (MQTT: Netty starts every connect at once).
+ * <p>
+ * Each step runs on its own virtual thread, so a step waiting for a permit or blocked in I/O holds no platform thread.
+ * Threads are cheap, sockets are not: the number of steps running at once is limited per tenant and per server, so one
+ * tenant's unreachable brokers can't take every connection attempt. A step takes its tenant's permit first, then a
+ * server permit, so a tenant waiting on its own limit holds no server permit.
+ */
+@Slf4j
+@Component
+public class RuleNodeInitExecutor {
+
+    // tenants are spread over a fixed set of semaphores: no cleanup, at the cost of rare tenants sharing a stripe
+    private static final int TENANT_STRIPES = 1024;
+
+    private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("rule-node-init-", 0).factory());
+    private final Semaphore serverPermits;
+    private final Striped<Semaphore> tenantPermits;
+
+    public RuleNodeInitExecutor(@Value("${actors.rule.node.init_executor.max_concurrent:256}") int maxConcurrent,
+                                @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant) {
+        this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
+        this.tenantPermits = Striped.semaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
+    }
+
+    /**
+     * Runs the step on a virtual thread once permits are available. Cancelling the returned future interrupts the step,
+     * whether it waits for a permit or is blocked in I/O. If the step completes after its future was cancelled, its result
+     * is passed to {@code onDiscard} to be closed.
+     */
+    public <T> ListenableFuture<T> submit(TenantId tenantId, Callable<T> step, Consumer<T> onDiscard) {
+        Semaphore tenant = tenantPermits.get(tenantId);
+        SettableFuture<T> result = SettableFuture.create();
+
+        Future<?> running = executor.submit(() -> {
+            try {
+                tenant.acquire();
+            } catch (InterruptedException e) {
+                result.setException(e); // cancelled while waiting for the tenant's permit
+                return;
+            }
+            try {
+                serverPermits.acquire();
+                try {
+                    T value = step.call();
+                    if (!result.set(value)) {
+                        discard(onDiscard, value); // completed after a cancel: nobody will use it
+                    }
+                } finally {
+                    serverPermits.release();
+                }
+            } catch (Throwable t) {
+                result.setException(t);
+            } finally {
+                tenant.release();
+            }
+        });
+
+        // Interrupt the step on any cancel, so that callers can cancel without interrupting their own futures
+        result.addListener(() -> {
+            if (result.isCancelled()) {
+                running.cancel(true);
+            }
+        }, MoreExecutors.directExecutor());
+        return result;
+    }
+
+    private static <T> void discard(Consumer<T> onDiscard, T value) {
+        try {
+            onDiscard.accept(value);
+        } catch (Exception e) {
+            log.warn("Failed to discard the result of a cancelled rule node initialization step", e);
+        }
+    }
+
+    @PreDestroy
+    public void stop() {
+        executor.shutdownNow();
+    }
+
+}

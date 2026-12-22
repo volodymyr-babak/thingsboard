@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.rabbitmq;
 
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
@@ -55,16 +57,50 @@ public class TbRabbitMqNode extends TbAbstractExternalNode {
 
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
+    }
+
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
         super.init(ctx);
         this.config = TbNodeUtils.convert(configuration, TbRabbitMqNodeConfiguration.class);
         ConnectionFactory factory = getConnectionFactory();
+        return Futures.transform(ctx.executeBlockingInit(() -> connect(factory), TbRabbitMqNode::close),
+                this::onConnected, MoreExecutors.directExecutor());
+    }
+
+    private Void onConnected(RabbitMqConnection connected) {
+        this.connection = connected.connection();
+        this.channel = connected.channel();
+        return null;
+    }
+
+    private static RabbitMqConnection connect(ConnectionFactory factory) throws TbNodeException {
+        Connection connection = null;
         try {
-            this.connection = factory.newConnection();
-            this.channel = this.connection.createChannel();
+            connection = factory.newConnection();
+            return new RabbitMqConnection(connection, connection.createChannel());
         } catch (Exception e) {
+            if (connection != null) {
+                close(connection);
+            }
             throw new TbNodeException(e);
         }
     }
+
+    private static void close(RabbitMqConnection connected) {
+        close(connected.connection());
+    }
+
+    private static void close(Connection connection) {
+        try {
+            connection.close();
+        } catch (Exception e) {
+            log.warn("Failed to close RabbitMQ connection", e);
+        }
+    }
+
+    private record RabbitMqConnection(Connection connection, Channel channel) {}
 
     @Override
     public void onMsg(TbContext ctx, TbMsg msg) {
