@@ -7,6 +7,8 @@ import org.thingsboard.server.common.msg.TbActorStopReason;
 
 public interface TbActor {
 
+    long ACTOR_SYSTEM_RETRY_DELAY_MS = 5000L;
+
     boolean process(TbActorMsg msg);
 
     TbActorRef getActorRef();
@@ -18,7 +20,7 @@ public interface TbActor {
     }
 
     default InitFailureStrategy onInitFailure(int attempt, Throwable t) {
-        return InitFailureStrategy.retryWithDelay(5000L * attempt);
+        return InitFailureStrategy.retryWithDelay(ACTOR_SYSTEM_RETRY_DELAY_MS * attempt);
     }
 
     default ProcessFailureStrategy onProcessFailure(TbActorMsg msg, Throwable t) {

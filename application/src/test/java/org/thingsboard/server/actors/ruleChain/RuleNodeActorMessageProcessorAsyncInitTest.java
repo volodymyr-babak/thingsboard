@@ -39,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -135,6 +136,25 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
         processor.onInitRetryMsg();
         assertThat(inits).hasSize(2);
         assertThat(processor.isStartPending()).isTrue();
+    }
+
+    @Test
+    void withRetriesDisabledAFailedAsyncStartGetsTheActorSystemPolicy() throws Exception {
+        when(systemContext.isRuleNodeInitRetryEnabled()).thenReturn(false);
+        when(systemContext.getMaxActorInitAttempts()).thenReturn(2);
+        var processor = createProcessor();
+        processor.start(null);
+
+        inits.get(0).setException(new TbNodeException("Connection refused"));
+        assertThatThrownBy(() -> processor.onInitResult(sentResult()));
+        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L); // 5 s x attempt 1
+
+        processor.onInitRetryMsg(); // attempt 2, the last one
+        clearInvocations(systemContext, selfActor);
+        inits.get(1).setException(new TbNodeException("Connection refused"));
+        assertThatThrownBy(() -> processor.onInitResult(sentResult()));
+        verify(systemContext, never()).scheduleMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
+        assertThat(processor.isInitRetryScheduled()).isFalse();
     }
 
     @Test

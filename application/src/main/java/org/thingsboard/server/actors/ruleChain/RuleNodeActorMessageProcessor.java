@@ -15,6 +15,7 @@ import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
 import org.thingsboard.server.actors.ActorSystemContext;
+import org.thingsboard.server.actors.TbActor;
 import org.thingsboard.server.actors.TbActorCtx;
 import org.thingsboard.server.actors.TbRuleNodeUpdateException;
 import org.thingsboard.server.actors.shared.ComponentMsgProcessor;
@@ -270,7 +271,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         init.cancel(false); // a timeout: the initialization may still be running
         destroyQuietly(node);
         Exception e = asException(msg.error());
-        scheduleInitRetry(e);
+        boolean asyncResult = true;
+        scheduleRetry(e, "Failed to initialize rule node", asyncResult);
         throw e;
     }
 
@@ -348,21 +350,44 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     }
 
     private boolean scheduleRetry(Exception e, String failure) {
-        if (!systemContext.isRuleNodeInitRetryEnabled() || RecoveryAware.isUnrecoverable(e)) {
+        boolean asyncResult = false;
+        return scheduleRetry(e, failure, asyncResult);
+    }
+
+    private boolean scheduleRetry(Exception e, String failure, boolean asyncResult) {
+        if (RecoveryAware.isUnrecoverable(e)) {
             return false;
+        }
+        long delay;
+        if (systemContext.isRuleNodeInitRetryEnabled()) {
+            delay = backoffDelay();
+        } else {
+            if (!asyncResult || noActorSystemAttemptsLeft()) { // Retries are disabled: only a failed asynchronous start is retried here
+                return false;
+            }
+            delay = TbActor.ACTOR_SYSTEM_RETRY_DELAY_MS * (initRetryAttempt + 1);
         }
         if (initRetryScheduled) {
             return true;
         }
-        long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
-        long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
-        long delay = withJitter(Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20)), systemContext.getRuleNodeInitRetryJitter());
         initRetryAttempt++;
         initRetryScheduled = true;
         log.warn("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
                 tenantId, entityId, getComponentName(), failure, initRetryAttempt, delay, e.getMessage());
         scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);
         return true;
+    }
+
+    // 5 s doubling up to 60 s by default, spread by jitter
+    private long backoffDelay() {
+        long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
+        long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
+        return withJitter(Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20)), systemContext.getRuleNodeInitRetryJitter());
+    }
+
+        private boolean noActorSystemAttemptsLeft() {
+        int maxAttempts = systemContext.getMaxActorInitAttempts();
+        return maxAttempts > 0 && initRetryAttempt + 1 >= maxAttempts;
     }
 
     // Spreads the delay randomly by +/- jitter (a fraction of it), so that nodes that failed together don't retry in waves
