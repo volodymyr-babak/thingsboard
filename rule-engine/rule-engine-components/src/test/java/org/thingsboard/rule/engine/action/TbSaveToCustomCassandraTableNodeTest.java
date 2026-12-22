@@ -13,6 +13,7 @@ import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.api.core.metadata.schema.KeyspaceMetadata;
 import com.datastax.oss.driver.api.core.metadata.schema.TableMetadata;
 import com.datastax.oss.driver.api.core.type.codec.registry.CodecRegistry;
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.SettableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -68,6 +70,7 @@ import static org.mockito.BDDMockito.never;
 import static org.mockito.BDDMockito.spy;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.Mockito.lenient;
 
 @ExtendWith(MockitoExtension.class)
 public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -109,6 +112,14 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
 
     @BeforeEach
     public void setUp() {
+        // the rule node init executor runs the blocking init step at once, on the calling thread
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(invocation -> {
+            try {
+                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
+            } catch (Exception e) {
+                return Futures.immediateFailedFuture(e);
+            }
+        });
         node = spy(new TbSaveToCustomCassandraTableNode());
         config = new TbSaveToCustomCassandraTableNodeConfiguration().defaultConfiguration();
     }

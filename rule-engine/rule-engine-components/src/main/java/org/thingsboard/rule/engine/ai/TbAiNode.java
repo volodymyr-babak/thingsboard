@@ -91,6 +91,20 @@ public final class TbAiNode extends TbAbstractExternalNode implements TbNode {
 
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
+    }
+
+    // Loads the AI model and its resources from the database: it runs on the rule node init executor,
+    // off the actor thread, so a slow or unavailable database doesn't hold a rule-dispatcher thread
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) {
+        return ctx.executeBlockingInit(() -> {
+            load(ctx, configuration);
+            return null;
+        }, _ -> {});
+    }
+
+    private void load(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
         super.init(ctx);
 
         var config = TbNodeUtils.convert(configuration, TbAiNodeConfiguration.class);

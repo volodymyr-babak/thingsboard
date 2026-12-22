@@ -6,6 +6,8 @@ package org.thingsboard.rule.engine.ai;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.util.concurrent.FluentFuture;
 import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.SystemMessage;
@@ -67,6 +69,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -80,6 +83,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
 import static org.thingsboard.server.common.data.ResourceType.GENERAL;
 
 @ExtendWith(MockitoExtension.class)
@@ -115,6 +119,14 @@ class TbAiNodeTest {
 
     @BeforeEach
     void setup() {
+        // the rule node init executor runs the blocking init step at once, on the calling thread
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(invocation -> {
+            try {
+                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
+            } catch (Exception e) {
+                return Futures.immediateFailedFuture(e);
+            }
+        });
         aiNode = new TbAiNode();
         config = new TbAiNodeConfiguration();
 
@@ -157,6 +169,24 @@ class TbAiNodeTest {
         lenient().when(ctxMock.getDbCallbackExecutor()).thenReturn(DirectListeningExecutor.INSTANCE);
         lenient().when(ctxMock.getTbResourceDataCache()).thenReturn(tbResourceDataCacheMock);
         lenient().when(ctxMock.getResourceService()).thenReturn(resourceServiceMock);
+    }
+
+    @Test
+    void givenInitAsync_whenCalled_thenLooksUpTheModelOnTheInitExecutorNotOnTheCaller() throws Exception {
+        SettableFuture<Object> step = SettableFuture.create();
+        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
+        when(ctxMock.executeBlockingInit(lookup.capture(), any())).thenReturn(step);
+        config = constructValidConfig();
+
+        ListenableFuture<Void> init = aiNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the caller (the rule node's actor thread) doesn't touch the database
+        then(aiModelServiceMock).should(never()).findAiModelByTenantIdAndId(any(), any());
+        assertThat(init.isDone()).isFalse();
+
+        step.set(lookup.getValue().call()); // what the init executor does
+        then(aiModelServiceMock).should().findAiModelByTenantIdAndId(any(), any());
+        assertThat(init.isDone()).isTrue();
     }
 
     @Test
