@@ -706,6 +706,10 @@ actors:
         # Maximum number of such steps running at once for one tenant, so one tenant's unreachable brokers can't take
         # every slot. Lower it on multi-tenant deployments (e.g. 4); a single-tenant deployment needs a higher value
         max_concurrent_per_tenant: "${ACTORS_RULE_NODE_INIT_EXECUTOR_MAX_CONCURRENT_PER_TENANT:32}"
+        # Maximum time in milliseconds a step waits for its slots (tenant and server limits) before it fails with a
+        # "waited for a rule node init slot" error and is retried later. Keep it well below init_timeout_ms minus the
+        # slowest connect (RabbitMQ: 70 s)
+        max_wait_ms: "${ACTORS_RULE_NODE_INIT_EXECUTOR_MAX_WAIT_MS:30000}"
     transaction:
       # Size of queues that store messages for transaction rule nodes
       queue_size: "${ACTORS_RULE_TRANSACTION_QUEUE_SIZE:15000}"

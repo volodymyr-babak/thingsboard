@@ -17,6 +17,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
@@ -39,43 +41,52 @@ public class RuleNodeInitExecutor {
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("rule-node-init-", 0).factory());
     private final Semaphore serverPermits;
     private final Striped<Semaphore> tenantPermits;
+    private final long maxWaitMs;
 
     public RuleNodeInitExecutor(@Value("${actors.rule.node.init_executor.max_concurrent:256}") int maxConcurrent,
-                                @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant) {
+                                @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant,
+                                @Value("${actors.rule.node.init_executor.max_wait_ms:30000}") long maxWaitMs) {
         this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
         this.tenantPermits = Striped.semaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
+        this.maxWaitMs = maxWaitMs;
     }
 
     /**
-     * Runs the step on a virtual thread once permits are available. Cancelling the returned future interrupts the step,
-     * whether it waits for a permit or is blocked in I/O. If the step completes after its future was cancelled, its result
-     * is passed to {@code onDiscard} to be closed.
+     * Runs the step on a virtual thread once permits are available. If no slot frees up within max_wait_ms, the step
+     * fails with a TimeoutException that says so, and is retried later like any other recoverable failure. Cancelling the
+     * returned future interrupts the step, whether it waits for a permit or is blocked in I/O. If the step completes after
+     * its future was cancelled, its result is passed to {@code onDiscard} to be closed.
      */
     public <T> ListenableFuture<T> submit(TenantId tenantId, Callable<T> step, Consumer<T> onDiscard) {
         Semaphore tenant = tenantPermits.get(tenantId);
         SettableFuture<T> result = SettableFuture.create();
 
         Future<?> running = executor.submit(() -> {
+            long waitStart = System.nanoTime();
             try {
-                tenant.acquire();
-            } catch (InterruptedException e) {
-                result.setException(e); // cancelled while waiting for the tenant's permit
-                return;
-            }
-            try {
-                serverPermits.acquire();
+                if (!tenant.tryAcquire(maxWaitMs, TimeUnit.MILLISECONDS)) {
+                    result.setException(slotTimeout("this tenant's"));
+                    return;
+                }
                 try {
-                    T value = step.call();
-                    if (!result.set(value)) {
-                        discard(onDiscard, value); // completed after a cancel: nobody will use it
+                    long remainingWaitMs = maxWaitMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
+                    if (!serverPermits.tryAcquire(remainingWaitMs, TimeUnit.MILLISECONDS)) {
+                        result.setException(slotTimeout("this server's"));
+                        return;
+                    }
+                    try {
+                        T value = step.call();
+                        if (!result.set(value)) {
+                            discard(onDiscard, value); // completed after a cancel: nobody will use it
+                        }
+                    } finally {
+                        serverPermits.release();
                     }
                 } finally {
-                    serverPermits.release();
+                    tenant.release();
                 }
             } catch (Throwable t) {
-                result.setException(t);
-            } finally {
-                tenant.release();
+                result.setException(t); // including an interrupt: the step was cancelled while it waited or ran
             }
         });
 
@@ -86,6 +97,11 @@ public class RuleNodeInitExecutor {
             }
         }, MoreExecutors.directExecutor());
         return result;
+    }
+
+    private TimeoutException slotTimeout(String whose) {
+        return new TimeoutException("Waited " + maxWaitMs / 1000 + " s for a rule node init slot: " + whose + " limit of rule " +
+                "nodes connecting at once is reached, e.g. because external systems don't respond. Will retry");
     }
 
     private static <T> void discard(Consumer<T> onDiscard, T value) {

@@ -13,6 +13,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -39,7 +40,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void runsTheStepOnAVirtualThreadAndReturnsItsResult() throws Exception {
-        executor = new RuleNodeInitExecutor(4, 4);
+        executor = new RuleNodeInitExecutor(4, 4, 60_000);
 
         ListenableFuture<String> result = executor.submit(TENANT_A, () ->
                 Thread.currentThread().isVirtual() ? "virtual" : "platform", value -> {});
@@ -49,7 +50,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void stepFailureIsPassedThrough() {
-        executor = new RuleNodeInitExecutor(4, 4);
+        executor = new RuleNodeInitExecutor(4, 4, 60_000);
 
         ListenableFuture<String> result = executor.submit(TENANT_A, () -> {
             throw new IllegalStateException("Connection refused");
@@ -62,7 +63,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void tenantOverItsLimitWaitsWithoutBlockingOtherTenants() throws Exception {
-        executor = new RuleNodeInitExecutor(10, 2);
+        executor = new RuleNodeInitExecutor(10, 2, 60_000);
         AtomicInteger running = new AtomicInteger();
 
         for (int i = 0; i < 3; i++) {
@@ -80,7 +81,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void serverLimitHoldsAcrossTenants() throws Exception {
-        executor = new RuleNodeInitExecutor(2, 2);
+        executor = new RuleNodeInitExecutor(2, 2, 60_000);
         AtomicInteger running = new AtomicInteger();
 
         executor.submit(TENANT_A, () -> blockedStep(running), value -> {});
@@ -97,7 +98,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void cancellingInterruptsTheRunningStepAndFreesItsPermits() throws Exception {
-        executor = new RuleNodeInitExecutor(1, 1);
+        executor = new RuleNodeInitExecutor(1, 1, 60_000);
         AtomicBoolean interrupted = new AtomicBoolean();
         CountDownLatch started = new CountDownLatch(1);
 
@@ -122,7 +123,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void cancellingAWaitingStepMeansItNeverRuns() throws Exception {
-        executor = new RuleNodeInitExecutor(10, 1);
+        executor = new RuleNodeInitExecutor(10, 1, 60_000);
         AtomicInteger running = new AtomicInteger();
         AtomicBoolean secondRan = new AtomicBoolean();
 
@@ -143,7 +144,7 @@ class RuleNodeInitExecutorTest {
 
     @Test
     void resultOfAStepThatCompletesAfterACancelIsDiscarded() throws Exception {
-        executor = new RuleNodeInitExecutor(4, 4);
+        executor = new RuleNodeInitExecutor(4, 4, 60_000);
         List<String> discarded = new CopyOnWriteArrayList<>();
         CountDownLatch started = new CountDownLatch(1);
 
@@ -158,6 +159,35 @@ class RuleNodeInitExecutorTest {
         release.countDown();
 
         await().atMost(5, TimeUnit.SECONDS).until(() -> discarded.contains("connection"));
+    }
+
+    @Test
+    void stepThatWaitsTooLongForItsTenantsSlotFailsWithAClearError() {
+        executor = new RuleNodeInitExecutor(10, 1, 200);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+
+        ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});
+
+        assertThatThrownBy(() -> waiting.get(5, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(TimeoutException.class)
+                .hasMessageStartingWith("Waited 0 s for a rule node init slot: this tenant's limit");
+    }
+
+    @Test
+    void stepThatWaitsTooLongForAServerSlotFailsWithAClearErrorAndFreesItsTenantSlot() throws Exception {
+        executor = new RuleNodeInitExecutor(1, 1, 200);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+
+        ListenableFuture<String> otherTenant = executor.submit(TENANT_B, () -> "late", value -> {});
+
+        assertThatThrownBy(() -> otherTenant.get(5, TimeUnit.SECONDS))
+                .isInstanceOf(ExecutionException.class)
+                .cause().isInstanceOf(TimeoutException.class)
+                .hasMessageStartingWith("Waited 0 s for a rule node init slot: this server's limit");
+        release.countDown();
+        // tenant B's slot was given back: its next step runs
+        assertThat(executor.submit(TENANT_B, () -> "ok", value -> {}).get(5, TimeUnit.SECONDS)).isEqualTo("ok");
     }
 
     private String blockedStep(AtomicInteger running) throws InterruptedException {
