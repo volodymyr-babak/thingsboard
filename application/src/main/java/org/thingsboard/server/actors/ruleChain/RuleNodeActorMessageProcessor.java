@@ -34,6 +34,7 @@ import org.thingsboard.server.gen.transport.TransportProtos;
 import org.thingsboard.server.service.component.ComponentDiscoveryService;
 
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 
 /**
@@ -355,13 +356,22 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         }
         long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
         long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
-        long delay = Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20));
+        long delay = withJitter(Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20)), systemContext.getRuleNodeInitRetryJitter());
         initRetryAttempt++;
         initRetryScheduled = true;
         log.warn("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
                 tenantId, entityId, getComponentName(), failure, initRetryAttempt, delay, e.getMessage());
         scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);
         return true;
+    }
+
+    // Spreads the delay randomly by +/- jitter (a fraction of it), so that nodes that failed together don't retry in waves
+    static long withJitter(long delay, double jitter) {
+        if (jitter <= 0) {
+            return delay;
+        }
+        double spread = Math.min(jitter, 1.0);
+        return Math.max(1, Math.round(delay * ThreadLocalRandom.current().nextDouble(1 - spread, 1 + spread)));
     }
 
     // True while the node is down after a failed initialization that is going to be (or is being) retried.

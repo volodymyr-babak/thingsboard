@@ -752,6 +752,10 @@ public class ActorSystemContext {
     @Getter
     private long ruleNodeInitRetryMaxDelayMs;
 
+    @Value("${actors.rule.node.init_retry.jitter:0.2}")
+    @Getter
+    private double ruleNodeInitRetryJitter;
+
     @Value("${actors.rule.node.init_timeout_ms:120000}")
     @Getter
     private long ruleNodeInitTimeoutMs;

@@ -692,6 +692,9 @@ actors:
         initial_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_INITIAL_DELAY_MS:5000}"
         # Maximum delay between retries in milliseconds
         max_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_MAX_DELAY_MS:60000}"
+        # Random spread of each retry delay, as a fraction of it (0.2 = +/-20%), so that rule nodes that failed together
+        # (e.g. after a restart while a broker was down) don't retry together in waves. 0 disables it
+        jitter: "${ACTORS_RULE_NODE_INIT_RETRY_JITTER:0.2}"
       # Maximum time in milliseconds for a rule node's asynchronous initialization (TbNode.initAsync) to complete,
       # including the time it waits for an init executor permit. A backstop for the nodes' own connect timeouts (e.g.
       # RabbitMQ: 60 s connect + 10 s handshake). After it the start fails and is retried. 0 disables the limit
