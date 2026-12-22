@@ -756,9 +756,17 @@ public class ActorSystemContext {
     @Getter
     private double ruleNodeInitRetryJitter;
 
+    @Value("${actors.rule.node.init_retry.rule_node_hand_over_attempt:3}")
+    @Getter
+    private int ruleNodeHandOverAttempt;
+
     @Value("${actors.rule.node.init_timeout_ms:120000}")
     @Getter
     private long ruleNodeInitTimeoutMs;
+
+    @Value("${actors.system.max_actor_init_attempts:10}")
+    @Getter
+    private int maxActorInitAttempts;
 
     @Value("${actors.statistics.enabled:true}")
     @Getter

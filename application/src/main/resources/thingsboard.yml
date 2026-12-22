@@ -695,6 +695,11 @@ actors:
         # Random spread of each retry delay, as a fraction of it (0.2 = +/-20%), so that rule nodes that failed together
         # (e.g. after a restart while a broker was down) don't retry together in waves. 0 disables it
         jitter: "${ACTORS_RULE_NODE_INIT_RETRY_JITTER:0.2}"
+        # Failed start attempt of a newly created rule node actor at which the node takes over the retries from the actor
+        # system (capped by actors.system.max_actor_init_attempts). Until then the actor is not ready, so messages routed
+        # to the node wait in its mailbox instead of failing, and no notification is sent.
+        # With the actor system's backoff (5 s x attempt), 3 takes about 15 seconds; 1 hands over at the first failure
+        rule_node_hand_over_attempt: "${ACTORS_RULE_NODE_INIT_RETRY_RULE_NODE_HAND_OVER_ATTEMPT:3}"
       # Maximum time in milliseconds for a rule node's asynchronous initialization (TbNode.initAsync) to complete,
       # including the time it waits for an init executor permit. A backstop for the nodes' own connect timeouts (e.g.
       # RabbitMQ: 60 s connect + 10 s handshake). After it the start fails and is retried. 0 disables the limit
