@@ -3,6 +3,8 @@
 package org.thingsboard.rule.engine.mqtt.azure;
 
 import io.netty.handler.codec.mqtt.MqttVersion;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -28,9 +30,7 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.spy;
-import static org.mockito.BDDMockito.willReturn;
 
 @ExtendWith(MockitoExtension.class)
 public class TbAzureIotHubNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -45,7 +45,13 @@ public class TbAzureIotHubNodeTest extends AbstractRuleNodeUpgradeTest {
 
     @BeforeEach
     public void setUp() {
-        azureIotHubNode = spy(new TbAzureIotHubNode());
+        // the client is not connected for real: TbMqttNode's connection step is overridden to return the mock
+        azureIotHubNode = spy(new TbAzureIotHubNode() {
+            @Override
+            protected ListenableFuture<MqttClient> connectClient(TbContext ctx) {
+                return Futures.immediateFuture(mqttClientMock);
+            }
+        });
         azureIotHubNodeConfig = new TbAzureIotHubNodeConfiguration().defaultConfiguration();
     }
 
@@ -75,7 +81,6 @@ public class TbAzureIotHubNodeTest extends AbstractRuleNodeUpgradeTest {
         credentials.setCaCert("test-ca-cert.pem");
         azureIotHubNodeConfig.setCredentials(credentials);
 
-        willReturn(mqttClientMock).given(azureIotHubNode).initAzureClient(any());
         azureIotHubNode.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(azureIotHubNodeConfig)));
 
         MqttClientConfig mqttClientConfig = new MqttClientConfig();
@@ -92,7 +97,6 @@ public class TbAzureIotHubNodeTest extends AbstractRuleNodeUpgradeTest {
         credentials.setPassword("test-password");
         azureIotHubNodeConfig.setCredentials(credentials);
 
-        willReturn(mqttClientMock).given(azureIotHubNode).initAzureClient(any());
 
         assertThatNoException().isThrownBy(
                 () -> azureIotHubNode.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(azureIotHubNodeConfig))));

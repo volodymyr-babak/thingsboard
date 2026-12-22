@@ -8,10 +8,8 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.annotations.VisibleForTesting;
 import io.netty.handler.codec.mqtt.MqttVersion;
 import org.thingsboard.common.util.AzureIotHubUtil;
-import org.thingsboard.mqtt.MqttClient;
 import org.thingsboard.mqtt.MqttClientConfig;
 import org.thingsboard.rule.engine.api.RuleNode;
-import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
 import org.thingsboard.rule.engine.api.util.TbNodeUtils;
@@ -43,23 +41,22 @@ public class TbAzureIotHubNode extends TbMqttNode {
     private Clock clock = Clock.systemUTC();
 
     @Override
-    public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
-        super.init(ctx);
-        this.mqttNodeConfiguration = TbNodeUtils.convert(configuration, TbMqttNodeConfiguration.class);
+    protected TbMqttNodeConfiguration loadConfiguration(TbNodeConfiguration configuration) throws TbNodeException {
+        TbMqttNodeConfiguration config = TbNodeUtils.convert(configuration, TbMqttNodeConfiguration.class);
         try {
-            mqttNodeConfiguration.setPort(8883);
-            mqttNodeConfiguration.setCleanSession(true);
-            ClientCredentials credentials = mqttNodeConfiguration.getCredentials();
+            config.setPort(8883);
+            config.setCleanSession(true);
+            ClientCredentials credentials = config.getCredentials();
             if (CredentialsType.CERT_PEM == credentials.getType()) {
                 CertPemCredentials pemCredentials = (CertPemCredentials) credentials;
                 if (pemCredentials.getCaCert() == null || pemCredentials.getCaCert().isEmpty()) {
                     pemCredentials.setCaCert(AzureIotHubUtil.getDefaultCaCert());
                 }
             }
-            this.mqttClient = initAzureClient(ctx);
         } catch (Exception e) {
             throw new TbNodeException(e);
         }
+        return config;
     }
 
     protected void prepareMqttClientConfig(MqttClientConfig config) {
@@ -68,10 +65,6 @@ public class TbAzureIotHubNode extends TbMqttNode {
         if (CredentialsType.SAS == credentials.getType()) {
             config.setPassword(AzureIotHubUtil.buildSasToken(mqttNodeConfiguration.getHost(), ((AzureIotHubSasCredentials) credentials).getSasKey(), clock));
         }
-    }
-
-    MqttClient initAzureClient(TbContext ctx) throws Exception {
-        return initClient(ctx);
     }
 
     @VisibleForTesting
