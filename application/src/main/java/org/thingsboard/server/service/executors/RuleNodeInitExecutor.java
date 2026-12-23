@@ -35,8 +35,10 @@ import java.util.function.Consumer;
 @Component
 public class RuleNodeInitExecutor {
 
-    // tenants are spread over a fixed set of semaphores: no cleanup, at the cost of rare tenants sharing a stripe
-    private static final int TENANT_STRIPES = 1024;
+    // Semaphores are created on first use and weakly held: one stays alive only while a step waits for or holds its permits,
+    // so memory follows the tenants initializing nodes right now. With this many stripes, two tenants initializing at the
+    // same moment practically never share one (a fixed set of 1024 would put ~100 PaaS tenants under one limit).
+    private static final int TENANT_STRIPES = 1 << 20;
 
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("rule-node-init-", 0).factory());
     private final Semaphore serverPermits;
@@ -47,7 +49,7 @@ public class RuleNodeInitExecutor {
                                 @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant,
                                 @Value("${actors.rule.node.init_executor.max_wait_ms:30000}") long maxWaitMs) {
         this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
-        this.tenantPermits = Striped.semaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
+        this.tenantPermits = Striped.lazyWeakSemaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
         this.maxWaitMs = maxWaitMs;
     }
 

@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.server.service.executors;
 
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.thingsboard.server.common.data.id.TenantId;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -188,6 +190,21 @@ class RuleNodeInitExecutorTest {
         release.countDown();
         // tenant B's slot was given back: its next step runs
         assertThat(executor.submit(TENANT_B, () -> "ok", value -> {}).get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+    }
+
+    @Test
+    void tenantAtItsLimitDoesNotBlockAnyOfManyOtherTenants() throws Exception {
+        // more tenants than a fixed set of 1024 stripes would hold apart: some would share tenant A's semaphore
+        executor = new RuleNodeInitExecutor(4096, 1, 200);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+
+        List<ListenableFuture<String>> others = new ArrayList<>();
+        for (int i = 0; i < 3000; i++) {
+            others.add(executor.submit(TenantId.fromUUID(UUID.randomUUID()), () -> "ok", value -> {}));
+        }
+
+        assertThat(Futures.allAsList(others).get(10, TimeUnit.SECONDS)).hasSize(3000).containsOnly("ok");
+        release.countDown();
     }
 
     private String blockedStep(AtomicInteger running) throws InterruptedException {
