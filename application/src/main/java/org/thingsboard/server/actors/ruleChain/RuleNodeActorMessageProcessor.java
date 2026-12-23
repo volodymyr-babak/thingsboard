@@ -35,6 +35,7 @@ import org.thingsboard.server.gen.transport.TransportProtos;
 import org.thingsboard.server.service.component.ComponentDiscoveryService;
 
 import java.util.Objects;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
 
@@ -65,6 +66,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     private int startGeneration;
     private TbNode pendingNode;
     private ListenableFuture<Void> pendingInit;
+    private ScheduledFuture<?> pendingTimeout;
 
     RuleNodeActorMessageProcessor(TenantId tenantId, String ruleChainName,
                                   RuleNodeId ruleNodeId, ActorSystemContext systemContext, TbActorCtx selfActor) {
@@ -247,7 +249,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
 
         long timeoutMs = systemContext.getRuleNodeInitTimeoutMs();
         if (timeoutMs > 0) {
-            scheduleMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
+            pendingTimeout = systemContext.scheduleMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
                     new TimeoutException("Rule node initialization did not complete in " + timeoutMs + " ms, including the wait for a " +
                     "free rule node init slot (actors.rule.node.init_executor limits)")), timeoutMs);
         }
@@ -264,6 +266,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         ListenableFuture<Void> init = pendingInit;
         pendingNode = null;
         pendingInit = null;
+        cancelPendingTimeout();
         if (msg.error() == null) {
             onNodeStarted(node);
             log.debug("[{}][{}] Rule node initialized asynchronously", tenantId, entityId);
@@ -287,8 +290,16 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         ListenableFuture<Void> init = pendingInit;
         pendingNode = null;
         pendingInit = null;
+        cancelPendingTimeout();
         init.addListener(() -> destroyQuietly(node), systemContext.getExternalCallExecutorService());
         init.cancel(false);
+    }
+
+    private void cancelPendingTimeout() {
+        if (pendingTimeout != null) {
+            pendingTimeout.cancel(false);
+            pendingTimeout = null;
+        }
     }
 
     // A rule node that failed to initialize (on actor start, rule node update or partition change, e.g. while

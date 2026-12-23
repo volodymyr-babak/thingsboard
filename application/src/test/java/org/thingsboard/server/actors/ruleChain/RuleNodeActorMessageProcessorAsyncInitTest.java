@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -44,6 +45,7 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -188,6 +190,41 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
     }
 
     @Test
+    void timeoutIsCancelledWhenTheStartSucceeds() throws Exception {
+        ScheduledFuture<?> timeout = scheduledTimeout();
+        var processor = createProcessor();
+        processor.start(null);
+
+        inits.get(0).set(null);
+        processor.onInitResult(sentResult());
+
+        verify(timeout).cancel(false); // so it doesn't send a message that would only be ignored
+    }
+
+    @Test
+    void timeoutIsCancelledWhenTheStartFails() throws Exception {
+        ScheduledFuture<?> timeout = scheduledTimeout();
+        var processor = createProcessor();
+        processor.start(null);
+
+        inits.get(0).setException(new RuntimeException("Connection refused"));
+        assertThatThrownBy(() -> processor.onInitResult(sentResult())).hasMessage("Connection refused");
+
+        verify(timeout).cancel(false);
+    }
+
+    @Test
+    void timeoutIsCancelledWhenTheStartIsDropped() throws Exception {
+        ScheduledFuture<?> timeout = scheduledTimeout();
+        var processor = createProcessor();
+        processor.start(null);
+
+        processor.stop(null);
+
+        verify(timeout).cancel(false);
+    }
+
+    @Test
     void updateWhileStartingReplacesTheStartAndDestroysTheOldNode() throws Exception {
         var processor = createProcessor();
         processor.start(null);
@@ -252,6 +289,12 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
         verify(systemContext).persistLifecycleEvent(TENANT_ID, RULE_NODE_ID, ComponentLifecycleEvent.STARTED, failure);
         verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+    }
+
+    private ScheduledFuture<?> scheduledTimeout() {
+        ScheduledFuture<?> timeout = mock(ScheduledFuture.class);
+        doReturn(timeout).when(systemContext).scheduleMsgWithDelay(eq(selfActor), argThat(m -> isTimeoutOf(m, 1)), eq(INIT_TIMEOUT_MS));
+        return timeout;
     }
 
     private RuleNodeInitResultMsg sentResult() {
