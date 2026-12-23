@@ -71,6 +71,8 @@ import static org.mockito.BDDMockito.spy;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.lenient;
+import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
 
 @ExtendWith(MockitoExtension.class)
 public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -172,6 +174,21 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
         assertThatThrownBy(() -> node.init(ctxMock, configuration))
                 .isInstanceOf(TbNodeException.class)
                 .hasMessage("Fields(key,value) map is empty!");
+    }
+
+    @Test
+    public void givenTableLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
+        config.setTableName("test_table");
+        given(ctxMock.getCassandraCluster()).willReturn(cassandraClusterMock);
+        given(cassandraClusterMock.getSession()).willAnswer(hangUntilInterrupted()); // e.g. Cassandra doesn't answer
+        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
+        given(ctxMock.executeBlockingInit(lookup.capture(), any())).willReturn(SettableFuture.create());
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(lookup.getValue());
+
+        assertThat(thrown).isInstanceOf(InterruptedException.class);
     }
 
     @Test

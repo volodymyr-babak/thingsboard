@@ -37,6 +37,9 @@ import org.thingsboard.rule.engine.api.MqttClientSettings;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
+import org.thingsboard.rule.engine.mqtt.azure.AzureIotHubSasCredentials;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNodeConfiguration;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNode;
 import org.thingsboard.rule.engine.api.TbNodeException;
 import org.thingsboard.rule.engine.api.util.TbNodeUtils;
 import org.thingsboard.rule.engine.credentials.AnonymousCredentials;
@@ -80,6 +83,7 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.lenient;
+import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
 
 @ExtendWith(MockitoExtension.class)
 public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -332,6 +336,39 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
         connecting.join(5000);
 
         assertThat(failure.get()).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
+        assertThat(connectPromise.isCancelled()).isTrue();
+        then(mqttClientMock).should().disconnect();
+    }
+
+    @Test
+    public void givenAzureIotHubConnectInProgress_whenInterrupted_thenDisconnects() throws Exception {
+        // Azure IoT Hub inherits the connect step; this test sits here because getMqttClient is package-private
+        // (declared in this package, so this subclass can override it)
+        TbAzureIotHubNode azureNode = new TbAzureIotHubNode() {
+            @Override
+            MqttClient getMqttClient(TbContext ctx, MqttClientConfig config) {
+                return mqttClientMock;
+            }
+        };
+        given(ctxMock.getTenantId()).willReturn(TENANT_ID);
+        given(ctxMock.getSelf()).willReturn(new RuleNode(RULE_NODE_ID));
+        given(ctxMock.getSharedEventLoop()).willReturn(eventLoopGroupMock);
+        connectPromise = ImmediateEventExecutor.INSTANCE.newPromise(); // the hub never answers
+        given(mqttClientMock.connect(any(), anyInt())).willReturn(connectPromise);
+        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
+        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(SettableFuture.create());
+        TbAzureIotHubNodeConfiguration azureConfig = new TbAzureIotHubNodeConfiguration().defaultConfiguration();
+        azureConfig.setHost("localhost");
+        azureConfig.setSsl(false); // no TLS context needed: the step under test is the connect
+        AzureIotHubSasCredentials credentials = new AzureIotHubSasCredentials();
+        credentials.setSasKey("testSasKey");
+        azureConfig.setCredentials(credentials);
+        azureNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(azureConfig)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(connect.getValue());
+
+        assertThat(thrown).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
         assertThat(connectPromise.isCancelled()).isTrue();
         then(mqttClientMock).should().disconnect();
     }

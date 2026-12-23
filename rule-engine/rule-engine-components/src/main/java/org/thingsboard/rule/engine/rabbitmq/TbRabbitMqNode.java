@@ -11,6 +11,7 @@ import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.MessageProperties;
+import com.rabbitmq.client.SocketConfigurators;
 import lombok.extern.slf4j.Slf4j;
 import org.thingsboard.rule.engine.api.RuleNode;
 import org.thingsboard.rule.engine.api.TbContext;
@@ -23,8 +24,11 @@ import org.thingsboard.server.common.data.plugin.ComponentType;
 import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
 
+import java.io.IOException;
+import java.net.Socket;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.thingsboard.common.util.DonAsynchron.withCallback;
 
@@ -65,14 +69,41 @@ public class TbRabbitMqNode extends TbAbstractExternalNode {
         super.init(ctx);
         this.config = TbNodeUtils.convert(configuration, TbRabbitMqNodeConfiguration.class);
         ConnectionFactory factory = getConnectionFactory();
-        return Futures.transform(ctx.executeBlockingInit(() -> connect(factory), TbRabbitMqNode::close),
-                this::onConnected, MoreExecutors.directExecutor());
+        ListenableFuture<Void> init = Futures.transform(
+                ctx.executeBlockingInit(() -> connect(factory), TbRabbitMqNode::close),
+                connected -> {
+                    onConnected(connected);
+                    return null;
+                },
+                MoreExecutors.directExecutor()
+        );
+        closeSocketIfCancelled(factory, init);
+        return init;
     }
 
-    private Void onConnected(RabbitMqConnection connected) {
+    // amqp-client waits for the broker's handshake without reacting to interrupts, so cancelling the start (init timeout,
+    // update, stop) wouldn't end the connect: closing its socket does
+    private static void closeSocketIfCancelled(ConnectionFactory factory, ListenableFuture<?> init) {
+        AtomicReference<Socket> socket = new AtomicReference<>();
+        factory.setSocketConfigurator(SocketConfigurators.defaultConfigurator().andThen(socket::set));
+        init.addListener(() -> {
+            if (init.isCancelled() && socket.get() != null) {
+                closeQuietly(socket.get());
+            }
+        }, MoreExecutors.directExecutor());
+    }
+
+    private static void closeQuietly(Socket socket) {
+        try {
+            socket.close();
+        } catch (IOException e) {
+            log.debug("Failed to close the socket of a cancelled RabbitMQ connect", e);
+        }
+    }
+
+    private void onConnected(RabbitMqConnection connected) {
         this.connection = connected.connection();
         this.channel = connected.channel();
-        return null;
     }
 
     private static RabbitMqConnection connect(ConnectionFactory factory) throws TbNodeException {

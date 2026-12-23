@@ -84,6 +84,8 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
+import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
 import static org.thingsboard.server.common.data.ResourceType.GENERAL;
 
 @ExtendWith(MockitoExtension.class)
@@ -187,6 +189,20 @@ class TbAiNodeTest {
         step.set(lookup.getValue().call()); // what the init executor does
         then(aiModelServiceMock).should().findAiModelByTenantIdAndId(any(), any());
         assertThat(init.isDone()).isTrue();
+    }
+
+    @Test
+    void givenModelLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
+        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
+        when(ctxMock.executeBlockingInit(lookup.capture(), any())).thenReturn(SettableFuture.create());
+        when(aiModelServiceMock.findAiModelByTenantIdAndId(tenantId, modelId)).thenAnswer(hangUntilInterrupted()); // e.g. the database doesn't answer
+        config = constructValidConfig();
+        aiNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(lookup.getValue());
+
+        assertThat(thrown).isInstanceOf(InterruptedException.class);
     }
 
     @Test

@@ -39,7 +39,7 @@ public abstract class AbstractRuleEngineControllerTest extends AbstractControlle
     }
 
     protected RuleChainMetaData getRuleChainMetaData(RuleChainId ruleChainId) throws Exception {
-        return doGet("/api/ruleChain/metadata/" + ruleChainId.getId().toString(), RuleChainMetaData.class);
+        return doGet("/api/ruleChain/" + ruleChainId.getId().toString() + "/metadata", RuleChainMetaData.class);
     }
 
     protected JsonNode getMetadata(EventInfo outEvent) {
