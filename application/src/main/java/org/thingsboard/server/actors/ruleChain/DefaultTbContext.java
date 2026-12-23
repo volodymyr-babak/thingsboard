@@ -699,7 +699,7 @@ public class DefaultTbContext implements TbContext, TbPeContext {
         return RuleNodeScriptEngine.await(createScriptEngineAsync(scriptLang, scriptType, script, argNames));
     }
 
-    // The only place that picks the language and validates the script; compiles without waiting
+    // The only place that picks the language and validates the script; waits only for a local compilation
     private ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
         if (scriptLang == null) {
             scriptLang = ScriptLanguage.JS;
@@ -711,8 +711,8 @@ public class DefaultTbContext implements TbContext, TbPeContext {
         switch (scriptLang) {
             case JS: {
                 JsInvokeService js = mainCtx.getJsInvokeService();
-                return Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, js, scriptType, script, argNames),
-                        scriptId -> new RuleNodeJsScriptEngine(tenantId, js, scriptId), MoreExecutors.directExecutor());
+                return RuleNodeScriptEngine.awaitIfLocal(js, Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, js, scriptType, script, argNames),
+                        scriptId -> new RuleNodeJsScriptEngine(tenantId, js, scriptId), MoreExecutors.directExecutor()));
             }
             case TBEL: {
                 TbelInvokeService tbel = mainCtx.getTbelInvokeService();
@@ -720,8 +720,8 @@ public class DefaultTbContext implements TbContext, TbPeContext {
                     throw new RuntimeException("TBEL execution is disabled!");
                 }
                 String[] tbelArgNames = Arrays.isNullOrEmpty(argNames) ? new String[]{"msg", "metadata", "msgType"} : argNames;
-                return Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, tbel, scriptType, script, tbelArgNames),
-                        scriptId -> new RuleNodeTbelScriptEngine(tenantId, tbel, scriptId), MoreExecutors.directExecutor());
+                return RuleNodeScriptEngine.awaitIfLocal(tbel, Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, tbel, scriptType, script, tbelArgNames),
+                        scriptId -> new RuleNodeTbelScriptEngine(tenantId, tbel, scriptId), MoreExecutors.directExecutor()));
             }
             default:
                 throw new RuntimeException("Unsupported script language: " + scriptLang.name());

@@ -386,9 +386,10 @@ public interface TbContext {
     ScriptEngine createScriptEngine(ScriptLanguage scriptLang, String script, String... argNames);
 
     /**
-     * Creates a script engine without waiting for the script to compile, for {@link TbNode#initAsync}: with the remote
-     * JS executor the compilation is a round trip to the executor. The future completes on the script service's thread;
-     * chain only cheap, non-blocking work to it. The default implementation compiles synchronously.
+     * Creates a script engine for {@link TbNode#initAsync} without waiting for the remote JS executor: there the
+     * compilation is a round trip, and the future completes on the script service's thread, so chain only cheap,
+     * non-blocking work to it. A local compilation (TBEL, Nashorn) takes milliseconds and is waited for, as before, so
+     * the future is already complete and the node starts synchronously. The default implementation compiles synchronously.
      */
     default ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
         return Futures.immediateFuture(createScriptEngine(scriptLang, script, argNames));

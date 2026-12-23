@@ -79,6 +79,11 @@ public class RemoteJsInvokeService extends AbstractJsInvokeService {
     }
 
     @Override
+    public boolean isRemote() {
+        return true;
+    }
+
+    @Override
     protected Executor getCallbackExecutor() {
         return callbackExecutor;
     }

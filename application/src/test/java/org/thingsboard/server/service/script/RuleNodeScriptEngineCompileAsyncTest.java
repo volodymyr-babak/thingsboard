@@ -100,4 +100,43 @@ class RuleNodeScriptEngineCompileAsyncTest {
         assertThatThrownBy(() -> new RuleNodeJsScriptEngine(TENANT_ID, jsInvokeService, SCRIPT)).isSameAs(error);
     }
 
+    @Test
+    void remoteCompilationIsNotWaitedFor() {
+        when(jsInvokeService.isRemote()).thenReturn(true);
+
+        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
+
+        assertThat(compilation).isSameAs(eval);
+        assertThat(compilation.isDone()).isFalse();
+    }
+
+    @Test
+    void localCompilationIsWaitedForSoTheNodeStartsSynchronously() throws Exception {
+        UUID scriptId = UUID.randomUUID();
+        Thread compiler = Thread.ofVirtual().start(() -> {
+            try {
+                Thread.sleep(50); // a local engine compiles on its own executor
+            } catch (InterruptedException ignored) {
+            }
+            eval.set(scriptId);
+        });
+
+        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
+
+        assertThat(compilation.isDone()).isTrue();
+        assertThat(compilation.get()).isEqualTo(scriptId);
+        compiler.join();
+    }
+
+    @Test
+    void localCompilationErrorIsReturnedAsACompletedFailedFuture() {
+        TbScriptException error = new TbScriptException(UUID.randomUUID(), TbScriptException.ErrorCode.COMPILATION, SCRIPT, new RuntimeException("SyntaxError"));
+        eval.setException(error);
+
+        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
+
+        assertThat(compilation.isDone()).isTrue();
+        assertThatThrownBy(compilation::get).isInstanceOf(ExecutionException.class).cause().isSameAs(error);
+    }
+
 }

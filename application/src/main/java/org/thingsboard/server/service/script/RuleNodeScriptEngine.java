@@ -72,6 +72,17 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
         }
     }
 
+    public static <V> ListenableFuture<V> awaitIfLocal(ScriptInvokeService scriptInvokeService, ListenableFuture<V> compilation) {
+        if (scriptInvokeService.isRemote()) {
+            return compilation;
+        }
+        try {
+            return Futures.immediateFuture(await(compilation));
+        } catch (RuntimeException e) {
+            return Futures.immediateFailedFuture(e);
+        }
+    }
+
     protected abstract Object[] prepareArgs(TbMsg msg);
 
     @Override
