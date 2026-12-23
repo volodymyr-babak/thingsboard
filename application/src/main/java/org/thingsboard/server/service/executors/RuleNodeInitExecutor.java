@@ -47,32 +47,36 @@ public class RuleNodeInitExecutor {
 
     public RuleNodeInitExecutor(@Value("${actors.rule.node.init_executor.max_concurrent:256}") int maxConcurrent,
                                 @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant,
-                                @Value("${actors.rule.node.init_executor.max_wait_ms:30000}") long maxWaitMs) {
+                                @Value("${actors.rule.node.init_timeout_ms:120000}") long maxWaitMs) {
         this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
         this.tenantPermits = Striped.lazyWeakSemaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
-        this.maxWaitMs = maxWaitMs;
+        this.maxWaitMs = maxWaitMs; // effectively backstop
     }
 
     /**
-     * Runs the step on a virtual thread once permits are available. If no slot frees up within max_wait_ms, the step
-     * fails with a TimeoutException that says so, and is retried later like any other recoverable failure. Cancelling the
-     * returned future interrupts the step, whether it waits for a permit or is blocked in I/O. If the step completes after
-     * its future was cancelled, its result is passed to {@code onDiscard} to be closed.
+     * Runs the step on a virtual thread once permits are available. A step waits for its permits as long as it takes, in
+     * line with the others: failing it after a fixed wait would send it to the back of the line, so a tenant's healthy
+     * nodes could keep losing their turn to its own unreachable brokers. The rule node's init timeout bounds the whole
+     * start, the wait included: the start is cancelled then, and a step still waiting for its permits by then fails with
+     * a TimeoutException that says whose limit was reached. Cancelling the returned future interrupts the step, whether
+     * it waits for a permit or is blocked in I/O. If the step completes after its future was cancelled, its result is
+     * passed to {@code onDiscard}.
+     * <p>
+     * A step must end when it is interrupted, or have its own timeout: its permits are released only when it returns.
      */
     public <T> ListenableFuture<T> submit(TenantId tenantId, Callable<T> step, Consumer<T> onDiscard) {
         Semaphore tenant = tenantPermits.get(tenantId);
         SettableFuture<T> result = SettableFuture.create();
 
         Future<?> running = executor.submit(() -> {
-            long waitStart = System.nanoTime();
+            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
             try {
-                if (!tenant.tryAcquire(maxWaitMs, TimeUnit.MILLISECONDS)) {
+                if (!acquire(tenant, deadlineNs)) {
                     result.setException(slotTimeout("this tenant's"));
                     return;
                 }
                 try {
-                    long remainingWaitMs = maxWaitMs - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
-                    if (!serverPermits.tryAcquire(remainingWaitMs, TimeUnit.MILLISECONDS)) {
+                    if (!acquire(serverPermits, deadlineNs)) {
                         result.setException(slotTimeout("this server's"));
                         return;
                     }
@@ -99,6 +103,14 @@ public class RuleNodeInitExecutor {
             }
         }, MoreExecutors.directExecutor());
         return result;
+    }
+
+    private boolean acquire(Semaphore permits, long deadlineNs) throws InterruptedException {
+        if (maxWaitMs <= 0) { // the init timeout is disabled
+            permits.acquire();
+            return true;
+        }
+        return permits.tryAcquire(Math.max(0, deadlineNs - System.nanoTime()), TimeUnit.NANOSECONDS);
     }
 
     private TimeoutException slotTimeout(String whose) {

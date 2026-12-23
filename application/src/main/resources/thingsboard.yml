@@ -701,8 +701,9 @@ actors:
         # With the actor system's backoff (5 s x attempt), 3 takes about 15 seconds; 1 hands over at the first failure
         rule_node_hand_over_attempt: "${ACTORS_RULE_NODE_INIT_RETRY_RULE_NODE_HAND_OVER_ATTEMPT:3}"
       # Maximum time in milliseconds for a rule node's asynchronous initialization (TbNode.initAsync) to complete,
-      # including the time it waits for an init executor permit. A backstop for the nodes' own connect timeouts (e.g.
-      # RabbitMQ: 60 s connect + 10 s handshake). After it the start fails and is retried. 0 disables the limit
+      # including the time it waits in line for an init executor slot. After it the start is cancelled (a connect in
+      # progress is interrupted) and retried. A node's own connect timeout longer than this has no effect (MQTT allows up
+      # to 200 s; RabbitMQ 0 means unlimited). 0 disables the limit, and then a step waits for a slot without limit too
       init_timeout_ms: "${ACTORS_RULE_NODE_INIT_TIMEOUT_MS:120000}"
       init_executor:
         # Blocking initialization steps (e.g. connecting a client without an asynchronous API) run on virtual threads,
@@ -711,10 +712,6 @@ actors:
         # Maximum number of such steps running at once for one tenant, so one tenant's unreachable brokers can't take
         # every slot. Lower it on multi-tenant deployments (e.g. 4); a single-tenant deployment needs a higher value
         max_concurrent_per_tenant: "${ACTORS_RULE_NODE_INIT_EXECUTOR_MAX_CONCURRENT_PER_TENANT:32}"
-        # Maximum time in milliseconds a step waits for its slots (tenant and server limits) before it fails with a
-        # "waited for a rule node init slot" error and is retried later. Keep it well below init_timeout_ms minus the
-        # slowest connect (RabbitMQ: 70 s)
-        max_wait_ms: "${ACTORS_RULE_NODE_INIT_EXECUTOR_MAX_WAIT_MS:30000}"
     transaction:
       # Size of queues that store messages for transaction rule nodes
       queue_size: "${ACTORS_RULE_TRANSACTION_QUEUE_SIZE:15000}"

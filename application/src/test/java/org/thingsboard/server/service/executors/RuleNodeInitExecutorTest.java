@@ -164,7 +164,32 @@ class RuleNodeInitExecutorTest {
     }
 
     @Test
-    void stepThatWaitsTooLongForItsTenantsSlotFailsWithAClearError() {
+    void stepWaitsInLineForItsTenantsSlotAndRunsWhenOneFrees() throws Exception {
+        executor = new RuleNodeInitExecutor(10, 1, 60_000);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+
+        ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});
+
+        // no fixed wait limit: the step keeps its place in line (the rule node's init timeout bounds the start)
+        assertThatThrownBy(() -> waiting.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        release.countDown();
+        assertThat(waiting.get(5, TimeUnit.SECONDS)).isEqualTo("late");
+    }
+
+    @Test
+    void stepWaitsInLineForAServerSlotAndRunsWhenOneFrees() throws Exception {
+        executor = new RuleNodeInitExecutor(1, 1, 60_000);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+
+        ListenableFuture<String> otherTenant = executor.submit(TENANT_B, () -> "late", value -> {});
+
+        assertThatThrownBy(() -> otherTenant.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        release.countDown();
+        assertThat(otherTenant.get(5, TimeUnit.SECONDS)).isEqualTo("late");
+    }
+
+    @Test
+    void stepThatWaitsForItsTenantsSlotUntilTheInitTimeoutFailsWithAClearError() {
         executor = new RuleNodeInitExecutor(10, 1, 200);
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
 
@@ -177,7 +202,7 @@ class RuleNodeInitExecutorTest {
     }
 
     @Test
-    void stepThatWaitsTooLongForAServerSlotFailsWithAClearErrorAndFreesItsTenantSlot() throws Exception {
+    void stepThatWaitsForAServerSlotUntilTheInitTimeoutFailsWithAClearErrorAndFreesItsTenantSlot() throws Exception {
         executor = new RuleNodeInitExecutor(1, 1, 200);
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
 
@@ -193,9 +218,24 @@ class RuleNodeInitExecutorTest {
     }
 
     @Test
+    void cancellingAStepWaitingForAServerSlotFreesItsTenantSlot() throws Exception {
+        executor = new RuleNodeInitExecutor(1, 1, 60_000);
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {}); // holds the only server slot
+
+        ListenableFuture<String> cancelled = executor.submit(TENANT_B, () -> "never", value -> {});
+        Thread.sleep(200); // lets it take tenant B's only slot and wait for the server slot
+        cancelled.cancel(false);
+
+        ListenableFuture<String> next = executor.submit(TENANT_B, () -> "ok", value -> {});
+        release.countDown();
+        // a leaked tenant B slot would keep this one waiting
+        assertThat(next.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+    }
+
+    @Test
     void tenantAtItsLimitDoesNotBlockAnyOfManyOtherTenants() throws Exception {
         // more tenants than a fixed set of 1024 stripes would hold apart: some would share tenant A's semaphore
-        executor = new RuleNodeInitExecutor(4096, 1, 200);
+        executor = new RuleNodeInitExecutor(4096, 1, 60_000);
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
 
         List<ListenableFuture<String>> others = new ArrayList<>();

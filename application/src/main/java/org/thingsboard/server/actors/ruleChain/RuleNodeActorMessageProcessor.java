@@ -248,7 +248,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         long timeoutMs = systemContext.getRuleNodeInitTimeoutMs();
         if (timeoutMs > 0) {
             scheduleMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
-                    new TimeoutException("Rule node initialization did not complete in " + timeoutMs + " ms")), timeoutMs);
+                    new TimeoutException("Rule node initialization did not complete in " + timeoutMs + " ms, including the wait for a " +
+                    "free rule node init slot (actors.rule.node.init_executor limits)")), timeoutMs);
         }
     }
 
