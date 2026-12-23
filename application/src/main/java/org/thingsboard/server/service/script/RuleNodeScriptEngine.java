@@ -45,7 +45,9 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
      * Compiles the script without waiting for it: with the remote JS executor the compilation is a round trip to the
      * executor. The future completes on the script service's thread, and fails with the script service's
      * {@link TbScriptException} (a compilation error is unrecoverable, a timeout is not) or a RuntimeException.
-     * Cancelling it cancels the compilation, so nothing is left to release.
+     * Cancelling it before the reply arrives leaves nothing to release with the remote JS executor. A local service (TBEL,
+     * Nashorn) registers the script inside its own task, which a cancel doesn't stop, so wait for a local compilation with
+     * {@link #awaitIfLocal} rather than cancelling it.
      */
     public static ListenableFuture<UUID> compileAsync(TenantId tenantId, ScriptInvokeService scriptInvokeService,
                                                       ScriptType scriptType, String script, String... argNames) {
