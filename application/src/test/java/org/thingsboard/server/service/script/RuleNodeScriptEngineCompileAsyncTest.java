@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.server.service.script;
 
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -17,6 +19,7 @@ import java.util.concurrent.ExecutionException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -137,6 +140,25 @@ class RuleNodeScriptEngineCompileAsyncTest {
 
         assertThat(compilation.isDone()).isTrue();
         assertThatThrownBy(compilation::get).isInstanceOf(ExecutionException.class).cause().isSameAs(error);
+    }
+
+    @Test
+    void interruptWhileAwaitingCancelsTheCompilation() throws Exception {
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+        Thread waiter = Thread.ofVirtual().start(() -> {
+            try {
+                RuleNodeScriptEngine.awaitOrCancel(eval); // on the rule node init executor
+            } catch (Throwable t) {
+                thrown.set(t);
+            }
+        });
+        await().atMost(5, TimeUnit.SECONDS).until(() -> waiter.getState() == Thread.State.WAITING);
+
+        waiter.interrupt(); // the rule node's start was cancelled
+
+        waiter.join(5000);
+        assertThat(thrown.get()).isInstanceOf(InterruptedException.class);
+        assertThat(eval.isCancelled()).isTrue(); // a remote reply arriving later registers no script
     }
 
 }

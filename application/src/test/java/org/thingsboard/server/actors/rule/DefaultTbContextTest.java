@@ -3,6 +3,15 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.server.actors.rule;
 
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
+import org.thingsboard.rule.engine.api.ScriptEngine;
+import org.thingsboard.script.api.ScriptType;
+import org.thingsboard.script.api.js.JsInvokeService;
+import org.thingsboard.server.common.data.script.ScriptLanguage;
+import org.thingsboard.server.service.executors.RuleNodeInitExecutor;
+import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -57,6 +66,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -68,6 +78,7 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 
 @SuppressWarnings("ResultOfMethodCallIgnored")
@@ -1156,5 +1167,74 @@ class DefaultTbContextTest {
 
     private static long getUntilTime(int maxRuleNodeDebugModeDurationMinutes) {
         return System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(maxRuleNodeDebugModeDurationMinutes);
+    }
+
+    private static final String SCRIPT = "return {msg: msg, metadata: metadata, msgType: msgType};";
+
+    private JsInvokeService remoteJs() {
+        JsInvokeService js = mock(JsInvokeService.class);
+        given(js.isRemote()).willReturn(true);
+        given(mainCtxMock.getJsInvokeService()).willReturn(js);
+        given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
+        return js;
+    }
+
+    @Test
+    public void givenRemoteJs_whenCreateScriptEngineAsync_thenCompilesOnlyOnceTheInitExecutorGivesItASlot() throws Exception {
+        JsInvokeService js = remoteJs();
+        SettableFuture<UUID> eval = SettableFuture.create();
+        given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(eval);
+        RuleNodeInitExecutor initExecutor = new RuleNodeInitExecutor(1, 1, 60_000);
+        given(mainCtxMock.getRuleNodeInitExecutor()).willReturn(initExecutor);
+        CountDownLatch slotTaken = new CountDownLatch(1);
+        initExecutor.submit(TENANT_ID, () -> {
+            slotTaken.await(); // e.g. a broker connect of the same tenant
+            return null;
+        }, value -> {});
+        try {
+            ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType");
+
+            Thread.sleep(300);
+            then(js).should(never()).eval(any(), any(), any(), any(String[].class)); // waits for the tenant's slot
+            slotTaken.countDown();
+            then(js).should(timeout(5000)).eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType");
+            eval.set(UUID.randomUUID());
+            assertThat(engine.get(5, TimeUnit.SECONDS)).isNotNull();
+        } finally {
+            initExecutor.stop();
+        }
+    }
+
+    @Test
+    public void givenRemoteJs_whenCreateScriptEngineAsyncIsCancelledWhileCompiling_thenCancelsTheCompilation() {
+        JsInvokeService js = remoteJs();
+        SettableFuture<UUID> eval = SettableFuture.create();
+        given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(eval);
+        RuleNodeInitExecutor initExecutor = new RuleNodeInitExecutor(4, 4, 60_000);
+        given(mainCtxMock.getRuleNodeInitExecutor()).willReturn(initExecutor);
+        try {
+            ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType");
+            then(js).should(timeout(5000)).eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType");
+
+            engine.cancel(false); // the rule node was updated, stopped or timed out
+
+            // so a reply arriving later registers no script that nobody would release
+            await().atMost(5, TimeUnit.SECONDS).until(eval::isCancelled);
+        } finally {
+            initExecutor.stop();
+        }
+    }
+
+    @Test
+    public void givenRemoteJs_whenCreateScriptEngineBlocking_thenDoesNotWaitForAnInitExecutorSlot() {
+        JsInvokeService js = mock(JsInvokeService.class);
+        given(mainCtxMock.getJsInvokeService()).willReturn(js);
+        given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
+        given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(Futures.immediateFuture(UUID.randomUUID()));
+
+        // e.g. a node that initializes synchronously, on its actor thread
+        assertThat(defaultTbContext.createScriptEngine(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType")).isNotNull();
+
+        then(mainCtxMock).should(never()).getRuleNodeInitExecutor();
     }
 }

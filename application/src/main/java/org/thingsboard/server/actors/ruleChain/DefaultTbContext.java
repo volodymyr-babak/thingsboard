@@ -38,6 +38,7 @@ import org.thingsboard.rule.engine.api.TbPeContext;
 import org.thingsboard.rule.engine.api.notification.SlackService;
 import org.thingsboard.rule.engine.api.sms.SmsSenderFactory;
 import org.thingsboard.rule.engine.util.TenantIdLoader;
+import org.thingsboard.script.api.ScriptInvokeService;
 import org.thingsboard.script.api.ScriptType;
 import org.thingsboard.script.api.js.JsInvokeService;
 import org.thingsboard.script.api.tbel.TbelInvokeService;
@@ -162,6 +163,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import static org.thingsboard.server.common.data.msg.TbMsgType.ATTRIBUTES_DELETED;
 import static org.thingsboard.server.common.data.msg.TbMsgType.ATTRIBUTES_UPDATED;
@@ -682,7 +684,11 @@ public class DefaultTbContext implements TbContext, TbPeContext {
 
     @Override
     public ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
-        return createScriptEngineAsync(scriptLang, ScriptType.RULE_NODE_SCRIPT, script, argNames);
+        ScriptCompilation compilation = scriptCompilation(scriptLang, ScriptType.RULE_NODE_SCRIPT, script, argNames);
+        if (compilation.service().isRemote()) {
+            return executeBlockingInit(() -> RuleNodeScriptEngine.awaitOrCancel(compilation.compile()), ScriptEngine::destroy);
+        }
+        return RuleNodeScriptEngine.awaitIfLocal(compilation.service(), compilation.compile());
     }
 
     @Override
@@ -696,11 +702,19 @@ public class DefaultTbContext implements TbContext, TbPeContext {
     }
 
     public ScriptEngine createScriptEngine(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
-        return RuleNodeScriptEngine.await(createScriptEngineAsync(scriptLang, scriptType, script, argNames));
+        return RuleNodeScriptEngine.await(scriptCompilation(scriptLang, scriptType, script, argNames).compile());
     }
 
-    // The only place that picks the language and validates the script; waits only for a local compilation
-    private ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
+    // A script's compilation, started only when asked, so that it can be started on the rule node init executor
+    private record ScriptCompilation(ScriptInvokeService service, Supplier<ListenableFuture<ScriptEngine>> compiler) {
+
+        ListenableFuture<ScriptEngine> compile() {
+            return compiler.get();
+        }
+    }
+
+    // The only place that picks the language and validates the script
+    private ScriptCompilation scriptCompilation(ScriptLanguage scriptLang, ScriptType scriptType, String script, String... argNames) {
         if (scriptLang == null) {
             scriptLang = ScriptLanguage.JS;
         }
@@ -711,7 +725,7 @@ public class DefaultTbContext implements TbContext, TbPeContext {
         switch (scriptLang) {
             case JS: {
                 JsInvokeService js = mainCtx.getJsInvokeService();
-                return RuleNodeScriptEngine.awaitIfLocal(js, Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, js, scriptType, script, argNames),
+                return new ScriptCompilation(js, () -> Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, js, scriptType, script, argNames),
                         scriptId -> new RuleNodeJsScriptEngine(tenantId, js, scriptId), MoreExecutors.directExecutor()));
             }
             case TBEL: {
@@ -720,7 +734,7 @@ public class DefaultTbContext implements TbContext, TbPeContext {
                     throw new RuntimeException("TBEL execution is disabled!");
                 }
                 String[] tbelArgNames = Arrays.isNullOrEmpty(argNames) ? new String[]{"msg", "metadata", "msgType"} : argNames;
-                return RuleNodeScriptEngine.awaitIfLocal(tbel, Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, tbel, scriptType, script, tbelArgNames),
+                return new ScriptCompilation(tbel, () -> Futures.transform(RuleNodeScriptEngine.compileAsync(tenantId, tbel, scriptType, script, tbelArgNames),
                         scriptId -> new RuleNodeTbelScriptEngine(tenantId, tbel, scriptId), MoreExecutors.directExecutor()));
             }
             default:

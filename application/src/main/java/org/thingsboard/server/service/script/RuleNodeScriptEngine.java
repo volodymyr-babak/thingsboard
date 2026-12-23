@@ -64,14 +64,34 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
         try {
             return future.get();
         } catch (ExecutionException e) {
-            if (e.getCause() instanceof RuntimeException cause) {
-                throw cause;
-            }
-            throw new RuntimeException("Unexpected error when creating script engine: " + e.getCause().getMessage(), e.getCause());
+            throw unwrap(e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new RuntimeException("Unexpected error when creating script engine: " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Waits for a compilation on a thread that may be interrupted, such as the rule node init executor's: an interrupt
+     * cancels the compilation, so that a remote reply arriving later registers no script. Failures are thrown as by
+     * {@link #await}.
+     */
+    public static <V> V awaitOrCancel(ListenableFuture<V> compilation) throws InterruptedException {
+        try {
+            return compilation.get();
+        } catch (InterruptedException e) {
+            compilation.cancel(false);
+            throw e;
+        } catch (ExecutionException e) {
+            throw unwrap(e);
+        }
+    }
+
+    private static RuntimeException unwrap(ExecutionException e) {
+        if (e.getCause() instanceof RuntimeException cause) {
+            return cause;
+        }
+        return new RuntimeException("Unexpected error when creating script engine: " + e.getCause().getMessage(), e.getCause());
     }
 
     public static <V> ListenableFuture<V> awaitIfLocal(ScriptInvokeService scriptInvokeService, ListenableFuture<V> compilation) {
