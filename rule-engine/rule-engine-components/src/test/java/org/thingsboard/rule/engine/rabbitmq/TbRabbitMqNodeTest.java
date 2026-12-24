@@ -23,9 +23,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.common.util.JacksonUtil;
 import org.thingsboard.common.util.ListeningExecutor;
-import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
@@ -60,8 +60,10 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.times;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willReturn;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbRabbitMqNodeTest {
@@ -334,8 +336,7 @@ public class TbRabbitMqNodeTest {
     public void givenConnectHangs_whenInterrupted_thenTheStepEnds() throws Exception {
         willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
         given(factoryMock.newConnection()).willAnswer(hangUntilInterrupted()); // a broker that doesn't answer
-        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
         node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
 
         // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
@@ -350,8 +351,7 @@ public class TbRabbitMqNodeTest {
         willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
         given(factoryMock.newConnection()).willReturn(connectionMock);
         given(connectionMock.createChannel()).willAnswer(hangUntilInterrupted());
-        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
         node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
 
         Throwable thrown = interruptWhileBlocked(connect.getValue());
@@ -422,13 +422,7 @@ public class TbRabbitMqNodeTest {
 
     // the init executor runs the blocking step at once, on the calling thread
     private void mockBlockingInitRunsInline() {
-        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(invocation -> {
-            try {
-                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
-            } catch (Exception e) {
-                return Futures.immediateFailedFuture(e);
-            }
-        });
+        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(runInline());
     }
 
 }

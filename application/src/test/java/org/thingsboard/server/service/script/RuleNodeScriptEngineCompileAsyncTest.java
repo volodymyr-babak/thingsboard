@@ -2,8 +2,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.server.service.script;
 
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -16,6 +14,8 @@ import org.thingsboard.server.common.data.id.TenantId;
 
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -104,16 +104,6 @@ class RuleNodeScriptEngineCompileAsyncTest {
     }
 
     @Test
-    void remoteCompilationIsNotWaitedFor() {
-        when(jsInvokeService.isRemote()).thenReturn(true);
-
-        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
-
-        assertThat(compilation).isSameAs(eval);
-        assertThat(compilation.isDone()).isFalse();
-    }
-
-    @Test
     void localCompilationIsWaitedForSoTheNodeStartsSynchronously() throws Exception {
         UUID scriptId = UUID.randomUUID();
         Thread compiler = Thread.ofVirtual().start(() -> {
@@ -124,7 +114,7 @@ class RuleNodeScriptEngineCompileAsyncTest {
             eval.set(scriptId);
         });
 
-        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
+        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitAsFuture(eval);
 
         assertThat(compilation.isDone()).isTrue();
         assertThat(compilation.get()).isEqualTo(scriptId);
@@ -136,7 +126,7 @@ class RuleNodeScriptEngineCompileAsyncTest {
         TbScriptException error = new TbScriptException(UUID.randomUUID(), TbScriptException.ErrorCode.COMPILATION, SCRIPT, new RuntimeException("SyntaxError"));
         eval.setException(error);
 
-        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitIfLocal(jsInvokeService, eval);
+        ListenableFuture<UUID> compilation = RuleNodeScriptEngine.awaitAsFuture(eval);
 
         assertThat(compilation.isDone()).isTrue();
         assertThatThrownBy(compilation::get).isInstanceOf(ExecutionException.class).cause().isSameAs(error);

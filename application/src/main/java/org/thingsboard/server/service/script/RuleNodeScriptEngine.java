@@ -47,7 +47,7 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
      * {@link TbScriptException} (a compilation error is unrecoverable, a timeout is not) or a RuntimeException.
      * Cancelling it before the reply arrives leaves nothing to release with the remote JS executor. A local service (TBEL,
      * Nashorn) registers the script inside its own task, which a cancel doesn't stop, so wait for a local compilation with
-     * {@link #awaitIfLocal} rather than cancelling it.
+     * {@link #awaitAsFuture} rather than cancelling it.
      */
     public static ListenableFuture<UUID> compileAsync(TenantId tenantId, ScriptInvokeService scriptInvokeService,
                                                       ScriptType scriptType, String script, String... argNames) {
@@ -94,10 +94,7 @@ public abstract class RuleNodeScriptEngine<T extends ScriptInvokeService, R> imp
         return new RuntimeException("Unexpected error when creating script engine: " + e.getCause().getMessage(), e.getCause());
     }
 
-    public static <V> ListenableFuture<V> awaitIfLocal(ScriptInvokeService scriptInvokeService, ListenableFuture<V> compilation) {
-        if (scriptInvokeService.isRemote()) {
-            return compilation;
-        }
+    public static <V> ListenableFuture<V> awaitAsFuture(ListenableFuture<V> compilation) {
         try {
             return Futures.immediateFuture(await(compilation));
         } catch (RuntimeException e) {

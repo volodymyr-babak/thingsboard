@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.mqtt;
 
-import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import io.netty.buffer.ByteBuf;
@@ -37,14 +36,14 @@ import org.thingsboard.rule.engine.api.MqttClientSettings;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
-import org.thingsboard.rule.engine.mqtt.azure.AzureIotHubSasCredentials;
-import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNodeConfiguration;
-import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNode;
 import org.thingsboard.rule.engine.api.TbNodeException;
 import org.thingsboard.rule.engine.api.util.TbNodeUtils;
 import org.thingsboard.rule.engine.credentials.AnonymousCredentials;
 import org.thingsboard.rule.engine.credentials.BasicCredentials;
 import org.thingsboard.rule.engine.credentials.CertPemCredentials;
+import org.thingsboard.rule.engine.mqtt.azure.AzureIotHubSasCredentials;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNode;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNodeConfiguration;
 import org.thingsboard.server.common.data.id.DeviceId;
 import org.thingsboard.server.common.data.id.RuleNodeId;
 import org.thingsboard.server.common.data.id.TenantId;
@@ -73,7 +72,6 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.mock;
@@ -83,7 +81,9 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.lenient;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -318,8 +318,7 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
     @Test
     public void givenConnectInProgress_whenInterrupted_thenDisconnects() throws Exception {
         mockClientCreation();
-        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
         mqttNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig)));
 
         // the init executor interrupts the connect when the start is cancelled (e.g. the node was updated or stopped)
@@ -355,8 +354,7 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
         given(ctxMock.getSharedEventLoop()).willReturn(eventLoopGroupMock);
         connectPromise = ImmediateEventExecutor.INSTANCE.newPromise(); // the hub never answers
         given(mqttClientMock.connect(any(), anyInt())).willReturn(connectPromise);
-        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
         TbAzureIotHubNodeConfiguration azureConfig = new TbAzureIotHubNodeConfiguration().defaultConfiguration();
         azureConfig.setHost("localhost");
         azureConfig.setSsl(false); // no TLS context needed: the step under test is the connect
@@ -555,13 +553,7 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
     // ... and the init executor runs the connect at once, on the calling thread
     private void mockConnectClient() {
         mockClientCreation();
-        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(invocation -> {
-            try {
-                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
-            } catch (Exception e) {
-                return Futures.immediateFailedFuture(e);
-            }
-        });
+        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(runInline());
     }
 
     private void mockSuccessfulInit() {

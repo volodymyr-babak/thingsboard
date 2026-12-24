@@ -3,40 +3,22 @@
 package org.thingsboard.server.rules.lifecycle;
 
 import org.awaitility.Awaitility;
-import org.junit.After;
-import org.junit.Before;
 import org.junit.Test;
 import org.mockito.Mockito;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.TestPropertySource;
 import org.thingsboard.common.util.JacksonUtil;
-import org.thingsboard.rule.engine.api.EmptyNodeConfiguration;
-import org.thingsboard.rule.engine.filter.TbMsgTypeSwitchNode;
-import org.thingsboard.rule.engine.mqtt.TbMqttNode;
 import org.thingsboard.rule.engine.mqtt.TbMqttNodeConfiguration;
-import org.thingsboard.rule.engine.rabbitmq.TbRabbitMqNode;
-import org.thingsboard.rule.engine.rabbitmq.TbRabbitMqNodeConfiguration;
-import org.thingsboard.server.actors.ActorSystemContext;
 import org.thingsboard.server.common.data.EventInfo;
-import org.thingsboard.server.common.data.event.EventType;
-import org.thingsboard.server.common.data.id.DeviceId;
-import org.thingsboard.server.common.data.id.RuleChainId;
 import org.thingsboard.server.common.data.id.RuleNodeId;
-import org.thingsboard.server.common.data.id.TenantId;
-import org.thingsboard.server.common.data.msg.TbMsgType;
 import org.thingsboard.server.common.data.rule.RuleChain;
 import org.thingsboard.server.common.data.rule.RuleChainMetaData;
 import org.thingsboard.server.common.data.rule.RuleNode;
-import org.thingsboard.server.common.msg.TbMsg;
-import org.thingsboard.server.common.msg.TbMsgMetaData;
 import org.thingsboard.server.common.msg.queue.QueueToRuleEngineMsg;
 import org.thingsboard.server.common.msg.queue.TbMsgCallback;
-import org.thingsboard.server.controller.AbstractRuleEngineControllerTest;
 import org.thingsboard.server.dao.service.DaoSqlTest;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,39 +38,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "actors.rule.node.init_retry.initial_delay_ms=500",
         "actors.rule.node.init_retry.max_delay_ms=1000"
 })
-public class RuleEngineAsyncInitSqlIntegrationTest extends AbstractRuleEngineControllerTest {
-
-    private static final int HANGING_CONNECT_TIMEOUT_SEC = 60;
-
-    @Autowired
-    private ActorSystemContext actorSystem;
-
-    private final List<SilentTcpServer> brokers = new ArrayList<>();
-    private final List<RuleChainId> tenantRuleChains = new ArrayList<>();
-
-    @Before
-    public void beforeTest() throws Exception {
-        loginTenantAdmin();
-        ruleChainService.deleteRuleChainsByTenantId(tenantId);
-    }
-
-    @After
-    public void afterTest() throws Exception {
-        loginTenantAdmin();
-        for (RuleChainId ruleChainId : tenantRuleChains) {
-            doDelete("/api/ruleChain/" + ruleChainId.getId()).andExpect(status().isOk()); // stops the MQTT nodes
-        }
-        for (SilentTcpServer broker : brokers) {
-            broker.close();
-        }
-    }
+public class RuleEngineAsyncInitSqlIntegrationTest extends AbstractRuleEngineAsyncInitIntegrationTest {
 
     @Test
     public void otherTenantsKeepProcessingWhileRuleNodesWaitForAnUnresponsiveBroker() throws Exception {
         // tenant B: a simple root rule chain
         loginDifferentTenant();
         ruleChainService.deleteRuleChainsByTenantId(differentTenantId);
-        RuleNodeId otherTenantNode = firstNodeId(createRuleChain("Other tenant root", true, List.of(switchNode())));
+        RuleNodeId otherTenantNode = createRuleChain("Other tenant root", true, List.of(switchNode())).getFirstRuleNodeId();
         awaitStartedSuccessfully(differentTenantId, otherTenantNode);
 
         // tenant A: 4 MQTT nodes whose broker never answers, so their starts stay pending for a minute
@@ -121,7 +78,7 @@ public class RuleEngineAsyncInitSqlIntegrationTest extends AbstractRuleEngineCon
     @Test
     public void startIsRecordedOnlyWhenItEndsAndAFailedConnectIsRetried() throws Exception {
         SilentTcpServer broker = broker();
-        RuleNodeId nodeId = firstNodeId(createRuleChain("Connect times out", false, List.of(mqttNode("MQTT", broker, 2))));
+        RuleNodeId nodeId = createRuleChain("Connect times out", false, List.of(mqttNode("MQTT", broker, 2))).getFirstRuleNodeId();
 
         awaitAtMost(() -> broker.accepted() >= 1);
         assertThat(startedEvents(tenantId, nodeId)).as("STARTED while the connect is pending").isEmpty();
@@ -175,96 +132,6 @@ public class RuleEngineAsyncInitSqlIntegrationTest extends AbstractRuleEngineCon
 
         // stopping the node cancels its start: the init executor interrupts the step and the connection is closed
         awaitAtMost(() -> openConnections(broker) == 0);
-    }
-
-    private static int openConnections(SilentTcpServer broker) {
-        return broker.accepted() - broker.closed();
-    }
-
-    private SilentTcpServer broker() throws Exception {
-        SilentTcpServer broker = new SilentTcpServer();
-        brokers.add(broker);
-        return broker;
-    }
-
-    private RuleChain createRuleChain(String name, boolean root, List<RuleNode> nodes) throws Exception {
-        RuleChain ruleChain = new RuleChain();
-        ruleChain.setName(name);
-        ruleChain.setRoot(root);
-        ruleChain = saveRuleChain(ruleChain);
-        if (!root) {
-            tenantRuleChains.add(ruleChain.getId());
-        }
-        RuleChainMetaData metaData = new RuleChainMetaData();
-        metaData.setRuleChainId(ruleChain.getId());
-        metaData.setNodes(nodes);
-        metaData.setFirstNodeIndex(0);
-        saveRuleChainMetaData(metaData);
-        return getRuleChain(ruleChain.getId());
-    }
-
-    private RuleNodeId firstNodeId(RuleChain ruleChain) {
-        return ruleChain.getFirstRuleNodeId();
-    }
-
-    private static RuleNode mqttNode(String name, SilentTcpServer broker, int connectTimeoutSec) {
-        TbMqttNodeConfiguration configuration = new TbMqttNodeConfiguration().defaultConfiguration();
-        configuration.setHost("127.0.0.1");
-        configuration.setPort(broker.port());
-        configuration.setConnectTimeoutSec(connectTimeoutSec);
-        return ruleNode(name, TbMqttNode.class, JacksonUtil.valueToTree(configuration));
-    }
-
-    private static RuleNode rabbitMqNode(String name, SilentTcpServer broker, int handshakeTimeoutMs) {
-        TbRabbitMqNodeConfiguration configuration = new TbRabbitMqNodeConfiguration().defaultConfiguration();
-        configuration.setHost("127.0.0.1");
-        configuration.setPort(broker.port());
-        configuration.setHandshakeTimeout(handshakeTimeoutMs);
-        return ruleNode(name, TbRabbitMqNode.class, JacksonUtil.valueToTree(configuration));
-    }
-
-    private static RuleNode switchNode() {
-        return ruleNode("Message type switch", TbMsgTypeSwitchNode.class, JacksonUtil.valueToTree(new EmptyNodeConfiguration().defaultConfiguration()));
-    }
-
-    private static RuleNode ruleNode(String name, Class<?> type, com.fasterxml.jackson.databind.JsonNode configuration) {
-        RuleNode ruleNode = new RuleNode();
-        ruleNode.setName(name);
-        ruleNode.setType(type.getName());
-        ruleNode.setConfigurationVersion(type.getAnnotation(org.thingsboard.rule.engine.api.RuleNode.class).version());
-        ruleNode.setConfiguration(configuration);
-        return ruleNode;
-    }
-
-    private void awaitStartedSuccessfully(TenantId tenantId, RuleNodeId nodeId) {
-        Awaitility.await().atMost(TIMEOUT, TimeUnit.SECONDS).until(() -> startedEvents(tenantId, nodeId).stream()
-                .anyMatch(e -> e.getBody().get("success").asBoolean()));
-    }
-
-    private List<EventInfo> startedEvents(TenantId tenantId, RuleNodeId nodeId) throws Exception {
-        return getEvents(tenantId, nodeId, EventType.LC_EVENT, 100).getData().stream()
-                .filter(e -> e.getBody().has("event") && "STARTED".equals(e.getBody().get("event").asText()))
-                .toList();
-    }
-
-    private static void awaitAtMost(java.util.concurrent.Callable<Boolean> condition) {
-        Awaitility.await().pollInterval(50, TimeUnit.MILLISECONDS).atMost(TIMEOUT, TimeUnit.SECONDS).until(condition);
-    }
-
-    private static TbMsgCallback callback() {
-        TbMsgCallback callback = Mockito.mock(TbMsgCallback.class);
-        Mockito.when(callback.isMsgValid()).thenReturn(true);
-        return callback;
-    }
-
-    private static TbMsg telemetryMsg(TbMsgCallback callback) {
-        return TbMsg.newMsg()
-                .type(TbMsgType.POST_TELEMETRY_REQUEST)
-                .originator(new DeviceId(UUID.randomUUID()))
-                .copyMetaData(TbMsgMetaData.EMPTY)
-                .data(TbMsg.EMPTY_JSON_OBJECT)
-                .callback(callback)
-                .build();
     }
 
 }

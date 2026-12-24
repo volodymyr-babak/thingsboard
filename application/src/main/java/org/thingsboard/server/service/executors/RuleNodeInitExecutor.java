@@ -40,14 +40,14 @@ public class RuleNodeInitExecutor {
     private final Semaphore serverPermits;
     private final ConcurrentMap<TenantId, Semaphore> tenantPermits = new MapMaker().weakValues().makeMap();
     private final int maxConcurrentPerTenant;
-    private final long maxWaitMs;
+    private final long initTimeoutMs;
 
     public RuleNodeInitExecutor(@Value("${actors.rule.node.init_executor.max_concurrent:256}") int maxConcurrent,
                                 @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant,
-                                @Value("${actors.rule.node.init_timeout_ms:120000}") long maxWaitMs) {
+                                @Value("${actors.rule.node.init_timeout_ms:120000}") long initTimeoutMs) {
         this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
         this.maxConcurrentPerTenant = Math.max(1, maxConcurrentPerTenant);
-        this.maxWaitMs = maxWaitMs; // effectively backstop
+        this.initTimeoutMs = initTimeoutMs;
     }
 
     /**
@@ -66,7 +66,7 @@ public class RuleNodeInitExecutor {
         SettableFuture<T> result = SettableFuture.create();
 
         Future<?> running = executor.submit(() -> {
-            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxWaitMs);
+            long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(initTimeoutMs);
             try {
                 if (!acquire(tenant, deadlineNs)) {
                     result.setException(slotTimeout("this tenant's"));
@@ -103,7 +103,7 @@ public class RuleNodeInitExecutor {
     }
 
     private boolean acquire(Semaphore permits, long deadlineNs) throws InterruptedException {
-        if (maxWaitMs <= 0) { // the init timeout is disabled
+        if (initTimeoutMs <= 0) { // the init timeout is disabled
             permits.acquire();
             return true;
         }
@@ -111,7 +111,7 @@ public class RuleNodeInitExecutor {
     }
 
     private TimeoutException slotTimeout(String whose) {
-        return new TimeoutException("Waited " + maxWaitMs / 1000 + " s for a rule node init slot: " + whose + " limit of rule " +
+        return new TimeoutException("Waited " + initTimeoutMs / 1000 + " s for a rule node init slot: " + whose + " limit of rule " +
                 "nodes connecting at once is reached, e.g. because external systems don't respond. Will retry");
     }
 
@@ -125,6 +125,10 @@ public class RuleNodeInitExecutor {
 
     Semaphore tenantPermits(TenantId tenantId) {
         return tenantPermits.computeIfAbsent(tenantId, id -> new Semaphore(maxConcurrentPerTenant, true));
+    }
+
+    Semaphore serverPermits() {
+        return serverPermits;
     }
 
     @PreDestroy

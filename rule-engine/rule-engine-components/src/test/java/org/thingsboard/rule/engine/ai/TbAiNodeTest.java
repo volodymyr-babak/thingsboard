@@ -59,9 +59,9 @@ import org.thingsboard.server.common.data.rule.RuleNode;
 import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
 import org.thingsboard.server.dao.ai.AiModelService;
-import org.thingsboard.server.exception.DataValidationException;
 import org.thingsboard.server.dao.resource.ResourceService;
 import org.thingsboard.server.dao.resource.TbResourceDataCache;
+import org.thingsboard.server.exception.DataValidationException;
 
 import java.util.Base64;
 import java.util.List;
@@ -84,8 +84,10 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.when;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 import static org.thingsboard.server.common.data.ResourceType.GENERAL;
 
 @ExtendWith(MockitoExtension.class)
@@ -122,13 +124,7 @@ class TbAiNodeTest {
     @BeforeEach
     void setup() {
         // the rule node init executor runs the blocking init step at once, on the calling thread
-        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(invocation -> {
-            try {
-                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
-            } catch (Exception e) {
-                return Futures.immediateFailedFuture(e);
-            }
-        });
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(runInline());
         aiNode = new TbAiNode();
         config = new TbAiNodeConfiguration();
 
@@ -193,8 +189,7 @@ class TbAiNodeTest {
 
     @Test
     void givenModelLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
-        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
-        when(ctxMock.executeBlockingInit(lookup.capture(), any())).thenReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> lookup = captureStep(ctxMock);
         when(aiModelServiceMock.findAiModelByTenantIdAndId(tenantId, modelId)).thenAnswer(hangUntilInterrupted()); // e.g. the database doesn't answer
         config = constructValidConfig();
         aiNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));

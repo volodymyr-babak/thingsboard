@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.rule.engine.util;
 
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
+import org.mockito.ArgumentCaptor;
 import org.mockito.stubbing.Answer;
+import org.thingsboard.rule.engine.api.TbContext;
 
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -11,14 +16,40 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.BDDMockito.given;
 
 /**
- * Checks that a rule node's blocking init step ends when it is interrupted, as cancelling the node's start does on the
- * rule node init executor. A step that ignored the interrupt would keep its init executor permits until it returned.
+ * Stand-ins for the rule node init executor in rule node tests: run a node's blocking init step at once, keep it to run
+ * later, or check that it ends when interrupted, as cancelling the node's start does. A step that ignored the interrupt
+ * would keep its init executor permits until it returned.
  */
-public final class InterruptedInitStep {
+public final class InitSteps {
 
-    private InterruptedInitStep() {
+    private InitSteps() {
+    }
+
+    /**
+     * An answer for {@code ctx.executeBlockingInit}: runs the step at once, on the calling thread.
+     */
+    public static Answer<ListenableFuture<Object>> runInline() {
+        return invocation -> {
+            try {
+                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
+            } catch (Exception e) {
+                return Futures.immediateFailedFuture(e);
+            }
+        };
+    }
+
+    /**
+     * Makes {@code ctx.executeBlockingInit} keep the step instead of running it (its future never completes), so that a
+     * test can run it when it wants to.
+     */
+    public static ArgumentCaptor<Callable<Object>> captureStep(TbContext ctxMock) {
+        ArgumentCaptor<Callable<Object>> step = ArgumentCaptor.forClass(Callable.class);
+        given(ctxMock.executeBlockingInit(step.capture(), any())).willReturn(SettableFuture.create());
+        return step;
     }
 
     /**

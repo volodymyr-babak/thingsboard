@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.rule.engine.integration;
 
-import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,8 +30,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.never;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 class TbIntegrationDownlinkNodeTest {
@@ -123,8 +124,7 @@ class TbIntegrationDownlinkNodeTest {
     void givenIntegrationLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
         mockIntegrationLookup();
         given(integrationServiceMock.findIntegrationById(TENANT_ID, INTEGRATION_ID)).willAnswer(hangUntilInterrupted()); // e.g. the database doesn't answer
-        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(lookup.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> lookup = captureStep(ctxMock);
         node.initAsync(ctxMock, configuration());
 
         // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
@@ -145,13 +145,7 @@ class TbIntegrationDownlinkNodeTest {
 
     // the rule node init executor runs the blocking init step at once, on the calling thread
     private void mockBlockingInitRunsInline() {
-        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(invocation -> {
-            try {
-                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
-            } catch (Exception e) {
-                return Futures.immediateFailedFuture(e);
-            }
-        });
+        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(runInline());
     }
 
     private static Integration integration(TenantId tenantId) {

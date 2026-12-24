@@ -6,12 +6,6 @@ package org.thingsboard.server.actors.rule;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
-import org.thingsboard.rule.engine.api.ScriptEngine;
-import org.thingsboard.script.api.ScriptType;
-import org.thingsboard.script.api.js.JsInvokeService;
-import org.thingsboard.server.common.data.script.ScriptLanguage;
-import org.thingsboard.server.service.executors.RuleNodeInitExecutor;
-import java.util.concurrent.CountDownLatch;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -23,6 +17,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.thingsboard.rule.engine.api.ScriptEngine;
+import org.thingsboard.script.api.ScriptType;
+import org.thingsboard.script.api.js.JsInvokeService;
+import org.thingsboard.script.api.tbel.TbelInvokeService;
 import org.thingsboard.server.actors.ActorSystemContext;
 import org.thingsboard.server.actors.TbActorRef;
 import org.thingsboard.server.actors.ruleChain.DefaultTbContext;
@@ -45,6 +43,7 @@ import org.thingsboard.server.common.data.kv.StringDataEntry;
 import org.thingsboard.server.common.data.msg.TbMsgType;
 import org.thingsboard.server.common.data.msg.TbNodeConnectionType;
 import org.thingsboard.server.common.data.rule.RuleNode;
+import org.thingsboard.server.common.data.script.ScriptLanguage;
 import org.thingsboard.server.common.msg.TbActorMsg;
 import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
@@ -54,20 +53,22 @@ import org.thingsboard.server.common.msg.queue.TbMsgCallback;
 import org.thingsboard.server.common.msg.queue.TopicPartitionInfo;
 import org.thingsboard.server.gen.transport.TransportProtos.ToRuleEngineMsg;
 import org.thingsboard.server.queue.common.SimpleTbQueueCallback;
+import org.thingsboard.server.service.executors.RuleNodeInitExecutor;
 
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
-import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -76,6 +77,7 @@ import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -1173,36 +1175,34 @@ class DefaultTbContextTest {
 
     private JsInvokeService remoteJs() {
         JsInvokeService js = mock(JsInvokeService.class);
-        given(js.isRemote()).willReturn(true);
+        lenient().when(js.isRemote()).thenReturn(true); // not asked by the blocking path
         given(mainCtxMock.getJsInvokeService()).willReturn(js);
         given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
         return js;
     }
 
     @Test
-    public void givenRemoteJs_whenCreateScriptEngineAsync_thenCompilesOnlyOnceTheInitExecutorGivesItASlot() throws Exception {
+    public void givenRemoteJs_whenCreateScriptEngineAsync_thenCompilesOnlyInsideAnInitExecutorStep() throws Exception {
         JsInvokeService js = remoteJs();
         SettableFuture<UUID> eval = SettableFuture.create();
         given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(eval);
-        RuleNodeInitExecutor initExecutor = new RuleNodeInitExecutor(1, 1, 60_000);
+        RuleNodeInitExecutor initExecutor = mock(RuleNodeInitExecutor.class);
         given(mainCtxMock.getRuleNodeInitExecutor()).willReturn(initExecutor);
-        CountDownLatch slotTaken = new CountDownLatch(1);
-        initExecutor.submit(TENANT_ID, () -> {
-            slotTaken.await(); // e.g. a broker connect of the same tenant
-            return null;
-        }, value -> {});
-        try {
-            ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType");
+        ArgumentCaptor<Callable<Object>> step = ArgumentCaptor.forClass(Callable.class);
+        SettableFuture<Object> stepResult = SettableFuture.create();
+        given(initExecutor.submit(eq(TENANT_ID), step.capture(), any())).willReturn(stepResult);
 
-            Thread.sleep(300);
-            then(js).should(never()).eval(any(), any(), any(), any(String[].class)); // waits for the tenant's slot
-            slotTaken.countDown();
-            then(js).should(timeout(5000)).eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType");
-            eval.set(UUID.randomUUID());
-            assertThat(engine.get(5, TimeUnit.SECONDS)).isNotNull();
-        } finally {
-            initExecutor.stop();
-        }
+        ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType");
+
+        // nothing is sent before the executor runs the step, i.e. before the tenant and server slots are taken
+        then(js).should(never()).eval(any(), any(), any(), any(String[].class));
+        assertThat(engine.isDone()).isFalse();
+
+        eval.set(UUID.randomUUID()); // the JS executor's reply
+        Object compiled = step.getValue().call(); // what the init executor does once it has the slots
+        then(js).should().eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType");
+        stepResult.set(compiled);
+        assertThat(engine.get(5, TimeUnit.SECONDS)).isSameAs(compiled);
     }
 
     @Test
@@ -1227,14 +1227,41 @@ class DefaultTbContextTest {
 
     @Test
     public void givenRemoteJs_whenCreateScriptEngineBlocking_thenDoesNotWaitForAnInitExecutorSlot() {
-        JsInvokeService js = mock(JsInvokeService.class);
-        given(mainCtxMock.getJsInvokeService()).willReturn(js);
-        given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
+        JsInvokeService js = remoteJs();
         given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(Futures.immediateFuture(UUID.randomUUID()));
 
         // e.g. a node that initializes synchronously, on its actor thread
         assertThat(defaultTbContext.createScriptEngine(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType")).isNotNull();
 
+        then(mainCtxMock).should(never()).getRuleNodeInitExecutor();
+    }
+
+    @Test
+    public void givenLocalJs_whenCreateScriptEngineAsync_thenCompilesAtOnceWithoutTheInitExecutor() throws Exception {
+        JsInvokeService js = mock(JsInvokeService.class); // Nashorn: isRemote() is false
+        given(mainCtxMock.getJsInvokeService()).willReturn(js);
+        given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
+        given(js.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(Futures.immediateFuture(UUID.randomUUID()));
+
+        ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.JS, SCRIPT, "msg", "metadata", "msgType");
+
+        // already complete, so the node starts synchronously and messages wait in its mailbox
+        assertThat(engine.isDone()).isTrue();
+        assertThat(engine.get()).isNotNull();
+        then(mainCtxMock).should(never()).getRuleNodeInitExecutor();
+    }
+
+    @Test
+    public void givenTbel_whenCreateScriptEngineAsync_thenCompilesAtOnceWithoutTheInitExecutor() throws Exception {
+        TbelInvokeService tbel = mock(TbelInvokeService.class);
+        given(mainCtxMock.getTbelInvokeService()).willReturn(tbel);
+        given(nodeCtxMock.getTenantId()).willReturn(TENANT_ID);
+        given(tbel.eval(TENANT_ID, ScriptType.RULE_NODE_SCRIPT, SCRIPT, "msg", "metadata", "msgType")).willReturn(Futures.immediateFuture(UUID.randomUUID()));
+
+        ListenableFuture<ScriptEngine> engine = defaultTbContext.createScriptEngineAsync(ScriptLanguage.TBEL, SCRIPT);
+
+        assertThat(engine.isDone()).isTrue();
+        assertThat(engine.get()).isNotNull();
         then(mainCtxMock).should(never()).getRuleNodeInitExecutor();
     }
 }

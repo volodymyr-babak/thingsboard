@@ -688,7 +688,7 @@ public class DefaultTbContext implements TbContext, TbPeContext {
         if (compilation.service().isRemote()) {
             return executeBlockingInit(() -> RuleNodeScriptEngine.awaitOrCancel(compilation.compile()), ScriptEngine::destroy);
         }
-        return RuleNodeScriptEngine.awaitIfLocal(compilation.service(), compilation.compile());
+        return RuleNodeScriptEngine.awaitAsFuture(compilation.compile());
     }
 
     @Override

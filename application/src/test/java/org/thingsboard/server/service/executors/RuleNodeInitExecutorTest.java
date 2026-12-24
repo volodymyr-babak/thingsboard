@@ -172,7 +172,8 @@ class RuleNodeInitExecutorTest {
         ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});
 
         // no fixed wait limit: the step keeps its place in line (the rule node's init timeout bounds the start)
-        assertThatThrownBy(() -> waiting.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> executor.tenantPermits(TENANT_A).getQueueLength() == 1);
+        assertThat(waiting.isDone()).isFalse();
         release.countDown();
         assertThat(waiting.get(5, TimeUnit.SECONDS)).isEqualTo("late");
     }
@@ -184,9 +185,29 @@ class RuleNodeInitExecutorTest {
 
         ListenableFuture<String> otherTenant = executor.submit(TENANT_B, () -> "late", value -> {});
 
-        assertThatThrownBy(() -> otherTenant.get(300, TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> executor.serverPermits().getQueueLength() == 1);
+        assertThat(otherTenant.isDone()).isFalse();
         release.countDown();
         assertThat(otherTenant.get(5, TimeUnit.SECONDS)).isEqualTo("late");
+    }
+
+    @Test
+    void withoutAnInitTimeoutAStepWaitsForItsSlotWithoutLimitAndLeavesTheLineWhenCancelled() throws Exception {
+        executor = new RuleNodeInitExecutor(10, 1, 0); // init_timeout_ms: 0 disables the limit
+        executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+        Semaphore tenant = executor.tenantPermits(TENANT_A);
+
+        ListenableFuture<String> cancelled = executor.submit(TENANT_A, () -> "never", value -> {});
+        ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> tenant.getQueueLength() == 2);
+
+        cancelled.cancel(false); // interrupts its wait
+        await().atMost(5, TimeUnit.SECONDS).until(() -> tenant.getQueueLength() == 1);
+
+        release.countDown();
+        assertThat(waiting.get(5, TimeUnit.SECONDS)).isEqualTo("late");
+        // the tenant's only permit is back: the cancelled step took nothing
+        await().atMost(5, TimeUnit.SECONDS).until(() -> tenant.availablePermits() == 1);
     }
 
     @Test

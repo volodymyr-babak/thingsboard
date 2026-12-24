@@ -13,7 +13,6 @@ import com.datastax.oss.driver.api.core.metadata.Node;
 import com.datastax.oss.driver.api.core.metadata.schema.KeyspaceMetadata;
 import com.datastax.oss.driver.api.core.metadata.schema.TableMetadata;
 import com.datastax.oss.driver.api.core.type.codec.registry.CodecRegistry;
-import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.SettableFuture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,10 +25,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.common.util.JacksonUtil;
 import org.thingsboard.common.util.ListeningExecutor;
 import org.thingsboard.rule.engine.AbstractRuleNodeUpgradeTest;
-import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
@@ -71,8 +70,10 @@ import static org.mockito.BDDMockito.spy;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.lenient;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.hangUntilInterrupted;
-import static org.thingsboard.rule.engine.util.InterruptedInitStep.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -115,13 +116,7 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
     @BeforeEach
     public void setUp() {
         // the rule node init executor runs the blocking init step at once, on the calling thread
-        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(invocation -> {
-            try {
-                return Futures.immediateFuture(invocation.getArgument(0, Callable.class).call());
-            } catch (Exception e) {
-                return Futures.immediateFailedFuture(e);
-            }
-        });
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(runInline());
         node = spy(new TbSaveToCustomCassandraTableNode());
         config = new TbSaveToCustomCassandraTableNodeConfiguration().defaultConfiguration();
     }
@@ -181,8 +176,7 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
         config.setTableName("test_table");
         given(ctxMock.getCassandraCluster()).willReturn(cassandraClusterMock);
         given(cassandraClusterMock.getSession()).willAnswer(hangUntilInterrupted()); // e.g. Cassandra doesn't answer
-        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
-        given(ctxMock.executeBlockingInit(lookup.capture(), any())).willReturn(SettableFuture.create());
+        ArgumentCaptor<Callable<Object>> lookup = captureStep(ctxMock);
         node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
 
         // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
