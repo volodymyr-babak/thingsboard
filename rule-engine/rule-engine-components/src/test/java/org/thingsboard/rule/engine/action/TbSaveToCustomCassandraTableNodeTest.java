@@ -25,10 +25,10 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.common.util.JacksonUtil;
 import org.thingsboard.common.util.ListeningExecutor;
 import org.thingsboard.rule.engine.AbstractRuleNodeUpgradeTest;
-import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
@@ -49,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
@@ -68,6 +69,11 @@ import static org.mockito.BDDMockito.never;
 import static org.mockito.BDDMockito.spy;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.Mockito.lenient;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -109,6 +115,8 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
 
     @BeforeEach
     public void setUp() {
+        // the rule node init executor runs the blocking init step at once, on the calling thread
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(runInline());
         node = spy(new TbSaveToCustomCassandraTableNode());
         config = new TbSaveToCustomCassandraTableNodeConfiguration().defaultConfiguration();
     }
@@ -161,6 +169,20 @@ public class TbSaveToCustomCassandraTableNodeTest extends AbstractRuleNodeUpgrad
         assertThatThrownBy(() -> node.init(ctxMock, configuration))
                 .isInstanceOf(TbNodeException.class)
                 .hasMessage("Fields(key,value) map is empty!");
+    }
+
+    @Test
+    public void givenTableLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
+        config.setTableName("test_table");
+        given(ctxMock.getCassandraCluster()).willReturn(cassandraClusterMock);
+        given(cassandraClusterMock.getSession()).willAnswer(hangUntilInterrupted()); // e.g. Cassandra doesn't answer
+        ArgumentCaptor<Callable<Object>> lookup = captureStep(ctxMock);
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(lookup.getValue());
+
+        assertThat(thrown).isInstanceOf(InterruptedException.class);
     }
 
     @Test

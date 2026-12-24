@@ -6,6 +6,8 @@ package org.thingsboard.rule.engine.ai;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.util.concurrent.FluentFuture;
 import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import dev.langchain4j.data.message.AiMessage;
 import dev.langchain4j.data.message.ImageContent;
 import dev.langchain4j.data.message.SystemMessage;
@@ -57,9 +59,9 @@ import org.thingsboard.server.common.data.rule.RuleNode;
 import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
 import org.thingsboard.server.dao.ai.AiModelService;
-import org.thingsboard.server.exception.DataValidationException;
 import org.thingsboard.server.dao.resource.ResourceService;
 import org.thingsboard.server.dao.resource.TbResourceDataCache;
+import org.thingsboard.server.exception.DataValidationException;
 
 import java.util.Base64;
 import java.util.List;
@@ -67,6 +69,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.stream.Stream;
 
 import static com.google.common.util.concurrent.Futures.immediateFuture;
@@ -80,6 +83,11 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 import static org.thingsboard.server.common.data.ResourceType.GENERAL;
 
 @ExtendWith(MockitoExtension.class)
@@ -115,6 +123,8 @@ class TbAiNodeTest {
 
     @BeforeEach
     void setup() {
+        // the rule node init executor runs the blocking init step at once, on the calling thread
+        lenient().when(ctxMock.executeBlockingInit(any(), any())).thenAnswer(runInline());
         aiNode = new TbAiNode();
         config = new TbAiNodeConfiguration();
 
@@ -157,6 +167,37 @@ class TbAiNodeTest {
         lenient().when(ctxMock.getDbCallbackExecutor()).thenReturn(DirectListeningExecutor.INSTANCE);
         lenient().when(ctxMock.getTbResourceDataCache()).thenReturn(tbResourceDataCacheMock);
         lenient().when(ctxMock.getResourceService()).thenReturn(resourceServiceMock);
+    }
+
+    @Test
+    void givenInitAsync_whenCalled_thenLooksUpTheModelOnTheInitExecutorNotOnTheCaller() throws Exception {
+        SettableFuture<Object> step = SettableFuture.create();
+        ArgumentCaptor<Callable<Object>> lookup = ArgumentCaptor.forClass(Callable.class);
+        when(ctxMock.executeBlockingInit(lookup.capture(), any())).thenReturn(step);
+        config = constructValidConfig();
+
+        ListenableFuture<Void> init = aiNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the caller (the rule node's actor thread) doesn't touch the database
+        then(aiModelServiceMock).should(never()).findAiModelByTenantIdAndId(any(), any());
+        assertThat(init.isDone()).isFalse();
+
+        step.set(lookup.getValue().call()); // what the init executor does
+        then(aiModelServiceMock).should().findAiModelByTenantIdAndId(any(), any());
+        assertThat(init.isDone()).isTrue();
+    }
+
+    @Test
+    void givenModelLookupHangs_whenInterrupted_thenTheStepEnds() throws Exception {
+        ArgumentCaptor<Callable<Object>> lookup = captureStep(ctxMock);
+        when(aiModelServiceMock.findAiModelByTenantIdAndId(tenantId, modelId)).thenAnswer(hangUntilInterrupted()); // e.g. the database doesn't answer
+        config = constructValidConfig();
+        aiNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(lookup.getValue());
+
+        assertThat(thrown).isInstanceOf(InterruptedException.class);
     }
 
     @Test

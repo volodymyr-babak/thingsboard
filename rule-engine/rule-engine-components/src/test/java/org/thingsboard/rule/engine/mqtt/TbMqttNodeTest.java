@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.mqtt;
 
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.EventLoopGroup;
@@ -13,6 +15,7 @@ import io.netty.handler.ssl.SslContext;
 import io.netty.handler.ssl.SslContextBuilder;
 import io.netty.util.concurrent.Future;
 import io.netty.util.concurrent.GenericFutureListener;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import io.netty.util.concurrent.Promise;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +41,9 @@ import org.thingsboard.rule.engine.api.util.TbNodeUtils;
 import org.thingsboard.rule.engine.credentials.AnonymousCredentials;
 import org.thingsboard.rule.engine.credentials.BasicCredentials;
 import org.thingsboard.rule.engine.credentials.CertPemCredentials;
+import org.thingsboard.rule.engine.mqtt.azure.AzureIotHubSasCredentials;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNode;
+import org.thingsboard.rule.engine.mqtt.azure.TbAzureIotHubNodeConfiguration;
 import org.thingsboard.server.common.data.id.DeviceId;
 import org.thingsboard.server.common.data.id.RuleNodeId;
 import org.thingsboard.server.common.data.id.TenantId;
@@ -47,21 +53,25 @@ import org.thingsboard.server.common.data.rule.RuleNode;
 import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
 
+import java.net.ConnectException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatNoException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.mock;
@@ -71,6 +81,9 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.Mockito.lenient;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
@@ -88,8 +101,7 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
     protected MqttClient mqttClientMock;
     @Mock
     protected EventLoopGroup eventLoopGroupMock;
-    @Mock
-    protected Promise<MqttConnectResult> promiseMock;
+    protected Promise<MqttConnectResult> connectPromise;
     @Mock
     protected MqttConnectResult resultMock;
 
@@ -247,14 +259,16 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
         mqttNodeConfig.setClientId("bfrbTESTmfkr23");
         mqttNodeConfig.setCredentials(new CertPemCredentials());
 
-        mockConnectClient();
-        given(promiseMock.get(anyLong(), any(TimeUnit.class))).willThrow(new TimeoutException("Failed to connect"));
+        mqttNodeConfig.setConnectTimeoutSec(1);
+        mockConnectClient(); // the broker never answers
 
         assertThatThrownBy(() -> mqttNode.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig))))
                 .isInstanceOf(TbNodeException.class)
                 .hasMessage("java.lang.RuntimeException: Failed to connect to MQTT broker at localhost:1883.")
                 .extracting(e -> ((TbNodeException) e).isUnrecoverable())
                 .isEqualTo(false);
+        assertThat(connectPromise.isCancelled()).isTrue();
+        then(mqttClientMock).should().disconnect();
     }
 
     @Test
@@ -265,15 +279,121 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
         mqttNodeConfig.setCredentials(new CertPemCredentials());
 
         mockConnectClient();
-        given(promiseMock.get(anyLong(), any(TimeUnit.class))).willReturn(resultMock);
         given(resultMock.isSuccess()).willReturn(false);
         given(resultMock.getReturnCode()).willReturn(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED);
+        connectPromise.setSuccess(resultMock);
 
         assertThatThrownBy(() -> mqttNode.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig))))
                 .isInstanceOf(TbNodeException.class)
                 .hasMessage("java.lang.RuntimeException: Failed to connect to MQTT broker at localhost:1883. Result code is: CONNECTION_REFUSED_NOT_AUTHORIZED")
                 .extracting(e -> ((TbNodeException) e).isUnrecoverable())
                 .isEqualTo(false);
+        then(mqttClientMock).should().disconnect();
+    }
+
+    @Test
+    public void givenConnectNotStartedYet_whenInitAsync_thenConnectsOnTheInitExecutorAndCompletesWhenConnected() throws Exception {
+        mockClientCreation();
+        SettableFuture<Object> step = SettableFuture.create();
+        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
+        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(step);
+
+        ListenableFuture<Void> init = mqttNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig)));
+
+        // nothing connects on the caller (the rule node's actor thread): the init executor runs the connect within its limits
+        then(mqttClientMock).should(never()).connect(any(), anyInt());
+        assertThat(init.isDone()).isFalse();
+        assertThat(ReflectionTestUtils.getField(mqttNode, "mqttClient")).isNull();
+
+        given(resultMock.isSuccess()).willReturn(true);
+        connectPromise.setSuccess(resultMock);
+        step.set(connect.getValue().call()); // what the init executor does
+
+        assertThat(init.isDone()).isTrue();
+        assertThatNoException().isThrownBy(init::get);
+        assertThat(ReflectionTestUtils.getField(mqttNode, "mqttClient")).isSameAs(mqttClientMock);
+        then(mqttClientMock).should(never()).disconnect();
+    }
+
+    @Test
+    public void givenConnectInProgress_whenInterrupted_thenDisconnects() throws Exception {
+        mockClientCreation();
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
+        mqttNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig)));
+
+        // the init executor interrupts the connect when the start is cancelled (e.g. the node was updated or stopped)
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        Thread connecting = Thread.ofVirtual().start(() -> {
+            try {
+                connect.getValue().call();
+            } catch (Throwable t) {
+                failure.set(t);
+            }
+        });
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> then(mqttClientMock).should().connect(any(), anyInt()));
+        connecting.interrupt();
+        connecting.join(5000);
+
+        assertThat(failure.get()).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
+        assertThat(connectPromise.isCancelled()).isTrue();
+        then(mqttClientMock).should().disconnect();
+    }
+
+    @Test
+    public void givenAzureIotHubConnectInProgress_whenInterrupted_thenDisconnects() throws Exception {
+        // Azure IoT Hub inherits the connect step; this test sits here because getMqttClient is package-private
+        // (declared in this package, so this subclass can override it)
+        TbAzureIotHubNode azureNode = new TbAzureIotHubNode() {
+            @Override
+            MqttClient getMqttClient(TbContext ctx, MqttClientConfig config) {
+                return mqttClientMock;
+            }
+        };
+        given(ctxMock.getTenantId()).willReturn(TENANT_ID);
+        given(ctxMock.getSelf()).willReturn(new RuleNode(RULE_NODE_ID));
+        given(ctxMock.getSharedEventLoop()).willReturn(eventLoopGroupMock);
+        connectPromise = ImmediateEventExecutor.INSTANCE.newPromise(); // the hub never answers
+        given(mqttClientMock.connect(any(), anyInt())).willReturn(connectPromise);
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
+        TbAzureIotHubNodeConfiguration azureConfig = new TbAzureIotHubNodeConfiguration().defaultConfiguration();
+        azureConfig.setHost("localhost");
+        azureConfig.setSsl(false); // no TLS context needed: the step under test is the connect
+        AzureIotHubSasCredentials credentials = new AzureIotHubSasCredentials();
+        credentials.setSasKey("testSasKey");
+        azureConfig.setCredentials(credentials);
+        azureNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(azureConfig)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(connect.getValue());
+
+        assertThat(thrown).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
+        assertThat(connectPromise.isCancelled()).isTrue();
+        then(mqttClientMock).should().disconnect();
+    }
+
+    @Test
+    public void givenConnectedAfterTheStartWasCancelled_whenDiscarded_thenDisconnects() throws Exception {
+        mockClientCreation();
+        ArgumentCaptor<Consumer<Object>> onDiscard = ArgumentCaptor.forClass(Consumer.class);
+        given(ctxMock.executeBlockingInit(any(), onDiscard.capture())).willReturn(SettableFuture.create());
+        mqttNode.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig)));
+
+        onDiscard.getValue().accept(mqttClientMock); // what the init executor does with a late connection
+
+        then(mqttClientMock).should().disconnect();
+    }
+
+    @Test
+    public void givenConnectFails_whenInit_thenFailsRecoverablyAndDisconnects() {
+        mockConnectClient();
+        connectPromise.setFailure(new ConnectException("Connection refused"));
+
+        assertThatThrownBy(() -> mqttNode.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(mqttNodeConfig))))
+                .isInstanceOf(TbNodeException.class)
+                .hasMessageContaining("Connection refused")
+                .extracting(e -> ((TbNodeException) e).isUnrecoverable())
+                .isEqualTo(false);
+        then(mqttClientMock).should().disconnect();
     }
 
     @ParameterizedTest
@@ -420,18 +540,26 @@ public class TbMqttNodeTest extends AbstractRuleNodeUpgradeTest {
         return mqttNode;
     }
 
-    private void mockConnectClient() {
+    // the client is created for real up to the connect, which returns a promise the test completes
+    private void mockClientCreation() {
         given(ctxMock.getTenantId()).willReturn(TENANT_ID);
         given(ctxMock.getSelf()).willReturn(new RuleNode(RULE_NODE_ID));
         given(ctxMock.getSharedEventLoop()).willReturn(eventLoopGroupMock);
         willReturn(mqttClientMock).given(mqttNode).getMqttClient(any(), any());
-        given(mqttClientMock.connect(any(), anyInt())).willReturn(promiseMock);
+        connectPromise = ImmediateEventExecutor.INSTANCE.newPromise();
+        lenient().when(mqttClientMock.connect(any(), anyInt())).thenReturn(connectPromise);
     }
 
-    private void mockSuccessfulInit() throws Exception {
+    // ... and the init executor runs the connect at once, on the calling thread
+    private void mockConnectClient() {
+        mockClientCreation();
+        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(runInline());
+    }
+
+    private void mockSuccessfulInit() {
         mockConnectClient();
-        given(promiseMock.get(anyLong(), any(TimeUnit.class))).willReturn(resultMock);
         given(resultMock.isSuccess()).willReturn(true);
+        connectPromise.setSuccess(resultMock);
     }
 
 }

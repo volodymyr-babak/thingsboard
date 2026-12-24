@@ -4,6 +4,10 @@
 package org.thingsboard.server.actors.ruleChain;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.google.common.util.concurrent.FutureCallback;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import lombok.extern.slf4j.Slf4j;
 import org.thingsboard.common.util.DebugModeUtil;
 import org.thingsboard.common.util.RecoveryAware;
@@ -11,6 +15,7 @@ import org.thingsboard.rule.engine.api.TbNode;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
 import org.thingsboard.server.actors.ActorSystemContext;
+import org.thingsboard.server.actors.TbActor;
 import org.thingsboard.server.actors.TbActorCtx;
 import org.thingsboard.server.actors.TbRuleNodeUpdateException;
 import org.thingsboard.server.actors.shared.ComponentMsgProcessor;
@@ -30,6 +35,9 @@ import org.thingsboard.server.gen.transport.TransportProtos;
 import org.thingsboard.server.service.component.ComponentDiscoveryService;
 
 import java.util.Objects;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeoutException;
 
 /**
  * @author Andrew Shvayka
@@ -53,6 +61,12 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     // Whether self's configuration holds the current secret values of selfRawConfiguration. False while a running
     // node keeps its configuration because the secrets could not be resolved on an update: a retry checks them again.
     private boolean selfSecretsResolved;
+    // A start whose TbNode.initAsync has not completed yet. Its result comes back as a RuleNodeInitResultMsg tagged
+    // with startGeneration; a result from an older generation belongs to a start that was replaced and is ignored.
+    private int startGeneration;
+    private TbNode pendingNode;
+    private ListenableFuture<Void> pendingInit;
+    private ScheduledFuture<?> pendingTimeout;
 
     RuleNodeActorMessageProcessor(TenantId tenantId, String ruleChainName,
                                   RuleNodeId ruleNodeId, ActorSystemContext systemContext, TbActorCtx selfActor) {
@@ -76,17 +90,33 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         this.selfRawConfiguration = ruleNode != null ? ruleNode.getConfiguration() : null;
     }
 
+    // Starts the node. A synchronous initialization (the default TbNode.initAsync) finishes here and throws its failure,
+    // as before. An asynchronous one leaves the node inactive and finishes in onInitResult, on the actor's thread.
     @Override
     public void start(TbActorCtx context) throws Exception {
         if (isMyNodePartition()) {
             log.debug("[{}][{}] Starting", tenantId, entityId);
+            cancelPendingInit();
             resolveSelfSecrets();
-            tbNode = initComponent(defaultCtx.getSelf());
-            if (tbNode != null) {
-                state = ComponentLifecycleState.ACTIVE;
-                initRetryAttempt = 0;
+            RuleNode self = defaultCtx.getSelf();
+            if (self == null) {
+                tbNode = null;
+                return;
+            }
+            TbNode node = newNodeInstance(self);
+            ListenableFuture<Void> init = node.initAsync(defaultCtx, new TbNodeConfiguration(self.getConfiguration()));
+            if (init.isDone()) {
+                Futures.getDone(init); // an immediate failure is thrown wrapped in ExecutionException; retries see its cause
+                onNodeStarted(node);
+            } else {
+                awaitInit(node, init);
             }
         }
+    }
+
+    @Override
+    public boolean isStartPending() {
+        return pendingInit != null;
     }
 
     @Override
@@ -134,6 +164,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             // change decides from self whether this server runs the node, and must not start it from a stale config
             // (e.g. a node that was just switched to singleton mode).
             updateSelf(newRuleNode, newRuleNode.getConfiguration(), false);
+            cancelPendingInit();
             if (tbNode != null) {
                 stop(null);
                 tbNode = null;
@@ -165,6 +196,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     @Override
     public void stop(TbActorCtx context) {
         log.debug("[{}][{}] Stopping", tenantId, entityId);
+        cancelPendingInit();
         if (tbNode != null) {
             tbNode.destroy();
             state = ComponentLifecycleState.SUSPENDED;
@@ -181,8 +213,96 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             } else {
                 tbNode.onPartitionChangeMsg(defaultCtx, msg);
             }
+        } else if (pendingInit != null) {
+            if (!isMyNodePartition()) {
+                cancelPendingInit(); // moved to another server while starting
+            }
         } else if (isMyNodePartition()) {
             startOrScheduleInitRetry();
+        }
+    }
+
+    private void onNodeStarted(TbNode node) {
+        tbNode = node;
+        state = ComponentLifecycleState.ACTIVE;
+        initRetryAttempt = 0;
+    }
+
+    // The future may complete on another thread (e.g. a Netty event loop), so its outcome is only sent to the actor:
+    // tbNode and state are changed in onInitResult, on the actor's thread, never from the future's callback.
+    private void awaitInit(TbNode node, ListenableFuture<Void> init) {
+        int generation = ++startGeneration;
+        pendingNode = node;
+        pendingInit = init;
+        log.debug("[{}][{}] Waiting for the asynchronous initialization of the rule node", tenantId, entityId);
+        Futures.addCallback(init, new FutureCallback<>() {
+            @Override
+            public void onSuccess(Void result) {
+                selfActor.tellWithHighPriority(new RuleNodeInitResultMsg(generation, null));
+            }
+
+            @Override
+            public void onFailure(Throwable t) {
+                selfActor.tellWithHighPriority(new RuleNodeInitResultMsg(generation, t));
+            }
+        }, MoreExecutors.directExecutor());
+
+        long timeoutMs = systemContext.getRuleNodeInitTimeoutMs();
+        if (timeoutMs > 0) {
+            pendingTimeout = systemContext.scheduleMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
+                    new TimeoutException("Rule node initialization did not complete in " + timeoutMs + " ms, including the wait in line " +
+                    "for an init slot")), timeoutMs);
+        }
+    }
+
+    // Applies the outcome of an asynchronous initialization.
+    // Throws the failure after scheduling a retry for it, so the actor can record it.
+    void onInitResult(RuleNodeInitResultMsg msg) throws Exception {
+        if (pendingInit == null || msg.generation() != startGeneration) {
+            log.debug("[{}][{}] Ignoring the result of a replaced rule node initialization", tenantId, entityId);
+            return;
+        }
+        TbNode node = pendingNode;
+        ListenableFuture<Void> init = pendingInit;
+        pendingNode = null;
+        pendingInit = null;
+        cancelPendingTimeout();
+        if (msg.error() == null) {
+            onNodeStarted(node);
+            log.debug("[{}][{}] Rule node initialized asynchronously", tenantId, entityId);
+            return;
+        }
+        init.cancel(false); // a timeout: the initialization may still be running
+        destroyQuietly(node);
+        Exception e = asException(msg.error());
+        if (e instanceof TimeoutException && initRetryAttempt == 0) {
+            log.warn("[{}][{}][{}] Rule node initialization timed out (further timeouts are logged only as retries). Check " +
+                    "actors.rule.node.init_timeout_ms and the actors.rule.node.init_executor limits", tenantId, entityId, getComponentName());
+        }
+        boolean asyncResult = true;
+        scheduleRetry(e, "Failed to initialize rule node", asyncResult);
+        throw e;
+    }
+
+    // Drops a start whose initialization has not completed: its result is ignored, and the node it created is destroyed
+    // once its initialization ends, since it may have opened connections meanwhile
+    private void cancelPendingInit() {
+        if (pendingInit == null) {
+            return;
+        }
+        TbNode node = pendingNode;
+        ListenableFuture<Void> init = pendingInit;
+        pendingNode = null;
+        pendingInit = null;
+        cancelPendingTimeout();
+        init.addListener(() -> destroyQuietly(node), systemContext.getExternalCallExecutorService());
+        init.cancel(false);
+    }
+
+    private void cancelPendingTimeout() {
+        if (pendingTimeout != null) {
+            pendingTimeout.cancel(false);
+            pendingTimeout = null;
         }
     }
 
@@ -195,8 +315,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             recheckSecrets();
             return;
         }
-        if (tbNode != null || !isMyNodePartition()) {
-            log.debug("[{}][{}] Skipping init retry: node is already started or does not belong to this partition", tenantId, entityId);
+        if (tbNode != null || pendingInit != null || !isMyNodePartition()) {
+            log.debug("[{}][{}] Skipping init retry: node is already started or starting, or does not belong to this partition", tenantId, entityId);
             initRetryAttempt = 0;
             return;
         }
@@ -246,21 +366,53 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     }
 
     private boolean scheduleRetry(Exception e, String failure) {
-        if (!systemContext.isRuleNodeInitRetryEnabled() || RecoveryAware.isUnrecoverable(e)) {
+        boolean asyncResult = false;
+        return scheduleRetry(e, failure, asyncResult);
+    }
+
+    private boolean scheduleRetry(Exception e, String failure, boolean asyncResult) {
+        if (RecoveryAware.isUnrecoverable(e)) {
             return false;
+        }
+        long delay;
+        if (systemContext.isRuleNodeInitRetryEnabled()) {
+            delay = backoffDelay();
+        } else {
+            if (!asyncResult || noActorSystemAttemptsLeft()) { // Retries are disabled: only a failed asynchronous start is retried here
+                return false;
+            }
+            delay = TbActor.ACTOR_SYSTEM_RETRY_DELAY_MS * (initRetryAttempt + 1);
         }
         if (initRetryScheduled) {
             return true;
         }
-        long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
-        long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
-        long delay = Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20));
         initRetryAttempt++;
         initRetryScheduled = true;
         log.warn("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
                 tenantId, entityId, getComponentName(), failure, initRetryAttempt, delay, e.getMessage());
         scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);
         return true;
+    }
+
+    // 5 s doubling up to 60 s by default, spread by jitter
+    private long backoffDelay() {
+        long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
+        long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
+        return withJitter(Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20)), systemContext.getRuleNodeInitRetryJitter());
+    }
+
+        private boolean noActorSystemAttemptsLeft() {
+        int maxAttempts = systemContext.getMaxActorInitAttempts();
+        return maxAttempts > 0 && initRetryAttempt + 1 >= maxAttempts;
+    }
+
+    // Spreads the delay randomly by +/- jitter (a fraction of it), so that nodes that failed together don't retry in waves
+    static long withJitter(long delay, double jitter) {
+        if (jitter <= 0) {
+            return delay;
+        }
+        double spread = Math.min(jitter, 1.0);
+        return Math.max(1, Math.round(delay * ThreadLocalRandom.current().nextDouble(1 - spread, 1 + spread)));
     }
 
     // True while the node is down after a failed initialization that is going to be (or is being) retried.
@@ -271,6 +423,10 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
 
     boolean isNodeStarted() {
         return tbNode != null;
+    }
+
+    boolean isInitRetryScheduled() {
+        return initRetryScheduled;
     }
 
     public void onRuleToSelfMsg(RuleNodeToSelfMsg msg) throws Exception {
@@ -325,19 +481,26 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         return ruleNode != null ? ruleNode.getName() : UNKNOWN_NAME;
     }
 
-    private TbNode initComponent(RuleNode ruleNode) throws Exception {
-        TbNode tbNode = null;
-        if (ruleNode != null) {
-            try {
-                Class<?> componentClazz = Class.forName(ruleNode.getType());
-                tbNode = (TbNode) (componentClazz.getDeclaredConstructor().newInstance());
-            } catch (ReflectiveOperationException e) {
-                // a missing or non-instantiable node class won't appear on a retry
-                throw new TbNodeException(e, true);
-            }
-            tbNode.init(defaultCtx, new TbNodeConfiguration(ruleNode.getConfiguration()));
+    private static TbNode newNodeInstance(RuleNode ruleNode) throws TbNodeException {
+        try {
+            Class<?> componentClazz = Class.forName(ruleNode.getType());
+            return (TbNode) (componentClazz.getDeclaredConstructor().newInstance());
+        } catch (ReflectiveOperationException e) {
+            // a missing or non-instantiable node class won't appear on a retry
+            throw new TbNodeException(e, true);
         }
-        return tbNode;
+    }
+
+    private static Exception asException(Throwable t) {
+        return t instanceof Exception e ? e : new RuntimeException(t);
+    }
+
+    private void destroyQuietly(TbNode node) {
+        try {
+            node.destroy();
+        } catch (Exception e) {
+            log.warn("[{}][{}] Failed to destroy a rule node whose initialization did not complete", tenantId, entityId, e);
+        }
     }
 
     @Override

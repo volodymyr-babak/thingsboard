@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: Copyright The ThingsBoard Authors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Modifications Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.rabbitmq;
 
 
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.SettableFuture;
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
@@ -21,9 +23,9 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.common.util.JacksonUtil;
 import org.thingsboard.common.util.ListeningExecutor;
-import org.thingsboard.common.util.DirectListeningExecutor;
 import org.thingsboard.rule.engine.api.TbContext;
 import org.thingsboard.rule.engine.api.TbNodeConfiguration;
 import org.thingsboard.rule.engine.api.TbNodeException;
@@ -36,12 +38,14 @@ import org.thingsboard.server.common.msg.TbMsg;
 import org.thingsboard.server.common.msg.TbMsgMetaData;
 
 import java.io.IOException;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -56,6 +60,10 @@ import static org.mockito.BDDMockito.then;
 import static org.mockito.BDDMockito.times;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.BDDMockito.willReturn;
+import static org.thingsboard.rule.engine.util.InitSteps.captureStep;
+import static org.thingsboard.rule.engine.util.InitSteps.hangUntilInterrupted;
+import static org.thingsboard.rule.engine.util.InitSteps.interruptWhileBlocked;
+import static org.thingsboard.rule.engine.util.InitSteps.runInline;
 
 @ExtendWith(MockitoExtension.class)
 public class TbRabbitMqNodeTest {
@@ -261,10 +269,160 @@ public class TbRabbitMqNodeTest {
         then(connectionMock).shouldHaveNoInteractions();
     }
 
+    @Test
+    public void givenConnectInProgress_whenInitAsync_thenCompletesOnlyWhenConnected() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willReturn(connectionMock);
+        given(connectionMock.createChannel()).willReturn(channelMock);
+        SettableFuture<Object> step = SettableFuture.create();
+        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
+        given(ctxMock.executeBlockingInit(connect.capture(), any())).willReturn(step);
+
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the connect runs on the init executor, not on the caller (the rule node's actor thread)
+        then(factoryMock).should(never()).newConnection();
+        assertThat(init.isDone()).isFalse();
+
+        step.set(connect.getValue().call()); // the init executor runs it
+        assertThat(init.isDone()).isTrue();
+        init.get();
+        assertThat(ReflectionTestUtils.getField(node, "connection")).isSameAs(connectionMock);
+        assertThat(ReflectionTestUtils.getField(node, "channel")).isSameAs(channelMock);
+    }
+
+    @Test
+    public void givenBrokerUnreachable_whenConnect_thenFailsRecoverably() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willThrow(new IOException("Connection refused"));
+        mockBlockingInitRunsInline();
+
+        assertThatThrownBy(() -> node.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config))))
+                .isInstanceOf(TbNodeException.class)
+                .hasMessage("java.io.IOException: Connection refused")
+                .extracting(e -> ((TbNodeException) e).isUnrecoverable())
+                .isEqualTo(false);
+    }
+
+    @Test
+    public void givenChannelCreationFails_whenConnect_thenClosesTheConnection() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willReturn(connectionMock);
+        given(connectionMock.createChannel()).willThrow(new IOException("Channel limit reached"));
+        mockBlockingInitRunsInline();
+
+        assertThatThrownBy(() -> node.init(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config))))
+                .isInstanceOf(TbNodeException.class);
+        then(connectionMock).should().close();
+    }
+
+    @Test
+    public void givenConnectedAfterTheStartWasCancelled_whenDiscarded_thenClosesTheConnection() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willReturn(connectionMock);
+        given(connectionMock.createChannel()).willReturn(channelMock);
+        ArgumentCaptor<Callable<Object>> connect = ArgumentCaptor.forClass(Callable.class);
+        ArgumentCaptor<Consumer<Object>> onDiscard = ArgumentCaptor.forClass(Consumer.class);
+        given(ctxMock.executeBlockingInit(connect.capture(), onDiscard.capture())).willReturn(SettableFuture.create());
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        onDiscard.getValue().accept(connect.getValue().call()); // what the init executor does after a cancel
+
+        then(connectionMock).should().close();
+        assertThat(ReflectionTestUtils.getField(node, "connection")).isNull();
+    }
+
+    @Test
+    public void givenConnectHangs_whenInterrupted_thenTheStepEnds() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willAnswer(hangUntilInterrupted()); // a broker that doesn't answer
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        // the init executor interrupts the step when the start is cancelled (timeout, update, stop)
+        Throwable thrown = interruptWhileBlocked(connect.getValue());
+
+        assertThat(thrown).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
+        assertThat(ReflectionTestUtils.getField(node, "connection")).isNull();
+    }
+
+    @Test
+    public void givenChannelCreationHangs_whenInterrupted_thenTheStepEndsAndClosesTheConnection() throws Exception {
+        willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
+        given(factoryMock.newConnection()).willReturn(connectionMock);
+        given(connectionMock.createChannel()).willAnswer(hangUntilInterrupted());
+        ArgumentCaptor<Callable<Object>> connect = captureStep(ctxMock);
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        Throwable thrown = interruptWhileBlocked(connect.getValue());
+
+        assertThat(thrown).isInstanceOf(TbNodeException.class).hasCauseInstanceOf(InterruptedException.class);
+        then(connectionMock).should().close(); // the connection it had opened is closed
+    }
+
+    @Test
+    public void givenStartCancelledWhileConnecting_whenCancelled_thenClosesTheSocketItIsConnectingOn() throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        given(ctxMock.executeBlockingInit(any(), any())).willReturn(SettableFuture.create());
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+        Socket socket = mock(Socket.class);
+        factory.getSocketConfigurator().configure(socket); // amqp-client configures the socket before connecting it
+
+        init.cancel(false); // init timeout, update or stop: amqp-client's handshake wait ignores the interrupt
+
+        then(socket).should().close(); // so the handshake fails at once and the step ends
+    }
+
+    @Test
+    public void givenStartCancelledBeforeTheSocketIsCreated_whenSocketIsConfigured_thenClosesIt() throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        given(ctxMock.executeBlockingInit(any(), any())).willReturn(SettableFuture.create());
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        init.cancel(false); // e.g. while the step resolves the broker's host name
+
+        Socket socket = mock(Socket.class);
+        factory.getSocketConfigurator().configure(socket); // the step goes on and creates its socket afterwards
+
+        then(socket).should().close(); // so its handshake can't hold the step's permits
+    }
+
+    @Test
+    public void givenStartCompleted_whenSocketsAreConfiguredLater_thenTheyAreNotTouched() throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        SettableFuture<Object> step = SettableFuture.create();
+        given(ctxMock.executeBlockingInit(any(), any())).willReturn(step);
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+        Socket socket = mock(Socket.class);
+        factory.getSocketConfigurator().configure(socket);
+
+        step.set(ReflectionTestUtils.invokeMethod(TbRabbitMqNode.class, "connect", connectedFactory()));
+        assertThat(init.isDone()).isTrue();
+        init.cancel(false); // too late: the start completed
+        factory.getSocketConfigurator().configure(mock(Socket.class)); // e.g. automatic recovery
+
+        then(socket).should(never()).close();
+    }
+
+    private ConnectionFactory connectedFactory() throws IOException, TimeoutException {
+        given(factoryMock.newConnection()).willReturn(connectionMock);
+        given(connectionMock.createChannel()).willReturn(channelMock);
+        return factoryMock;
+    }
+
     private void mockOnInit() throws IOException, TimeoutException {
         willAnswer(invocation -> factoryMock).given(node).getConnectionFactory();
         given(factoryMock.newConnection()).willReturn(connectionMock);
         given(connectionMock.createChannel()).willReturn(channelMock);
+        mockBlockingInitRunsInline();
+    }
+
+    // the init executor runs the blocking step at once, on the calling thread
+    private void mockBlockingInitRunsInline() {
+        given(ctxMock.executeBlockingInit(any(), any())).willAnswer(runInline());
     }
 
 }

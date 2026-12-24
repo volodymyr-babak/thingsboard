@@ -33,7 +33,9 @@ import org.thingsboard.server.queue.discovery.DiscoveryService;
 import org.thingsboard.server.service.component.ComponentDiscoveryService;
 import org.thingsboard.server.service.component.RuleNodeClassInfo;
 
+import java.util.HashSet;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -116,6 +118,18 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
         assertThat(initAttempts.get()).isEqualTo(3);
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
+    }
+
+    @Test
+    void retryDelayIsSpreadByJitterSoNodesThatFailedTogetherDontRetryTogether() {
+        Set<Long> delays = new HashSet<>();
+        for (int i = 0; i < 200; i++) {
+            long delay = RuleNodeActorMessageProcessor.withJitter(10000L, 0.2);
+            assertThat(delay).isBetween(8000L, 12000L);
+            delays.add(delay);
+        }
+        assertThat(delays.size()).isGreaterThan(10);
+        assertThat(RuleNodeActorMessageProcessor.withJitter(10000L, 0)).isEqualTo(10000L); // disabled
     }
 
     @Test

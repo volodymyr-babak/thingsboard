@@ -29,7 +29,7 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
     private final RuleNodeId ruleNodeId;
     // Rule node already loaded by the parent rule chain actor; null means the processor reads it from the database
     private RuleNode preloadedRuleNode;
-    private int failedStarts;
+    private int failedMailboxInitAttempts;
 
     private RuleNodeActor(ActorSystemContext systemContext, TenantId tenantId,
                           RuleChainId ruleChainId, String ruleChainName, RuleNodeId ruleNodeId, RuleNode preloadedRuleNode) {
@@ -54,13 +54,8 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
         try {
             super.initProcessor(ctx);
         } catch (TbActorException e) {
-            failedStarts++;
-            // The first attempts are left to the actor system: the actor is not ready yet, so messages routed to the
-            // node wait in its mailbox instead of failing (a skipping queue would drop them), and a short outage passes
-            // without a notification. The actor system stops the actor after its last attempt, and the node would stay
-            // down until the rule chain is saved again, so for a recoverable failure (e.g. cache, DB or DNS outage) the
-            // actor then stays alive with the node inactive, and the node itself retries its initialization with backoff.
-            if (failedStarts >= handOverToNodeAttempt() && processor != null
+            failedMailboxInitAttempts++;
+            if (failedMailboxInitAttempts >= handOverToNodeAttempt() && processor != null
                     && e.getCause() instanceof Exception cause && processor.scheduleInitRetry(cause)) {
                 processNotificationRule(ComponentLifecycleEvent.STARTED, cause);
                 if (systemContext.isStatisticsEnabled()) {
@@ -101,6 +96,9 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             case RULE_NODE_INIT_RETRY_MSG:
                 onInitRetryMsg();
                 break;
+            case RULE_NODE_INIT_RESULT_MSG:
+                onInitResultMsg((RuleNodeInitResultMsg) msg);
+                break;
             default:
                 return false;
         }
@@ -115,6 +113,25 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             logAndPersist("onInitRetry", e);
         }
         logStartedIfRecovered(recovering);
+    }
+
+    // An asynchronous start records its lifecycle event here, when it finishes, instead of when start() returns
+    private void onInitResultMsg(RuleNodeInitResultMsg msg) {
+        boolean wasPending = processor.isStartPending();
+        try {
+            processor.onInitResult(msg);
+        } catch (Exception e) {
+            logAndPersist("onInit", e);
+            logLifecycleEvent(ComponentLifecycleEvent.STARTED, e);
+            if (!processor.isInitRetryScheduled()) {
+                // not retried (unrecoverable, or retries disabled): the node stays down until the rule chain is saved
+                processNotificationRule(ComponentLifecycleEvent.STARTED, e);
+            }
+            return;
+        }
+        if (wasPending && processor.isNodeStarted()) {
+            logLifecycleEvent(ComponentLifecycleEvent.STARTED, null);
+        }
     }
 
     @Override

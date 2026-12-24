@@ -5,6 +5,9 @@ package org.thingsboard.rule.engine.mqtt;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import io.netty.buffer.Unpooled;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.netty.handler.codec.mqtt.MqttVersion;
@@ -33,6 +36,7 @@ import org.thingsboard.server.common.msg.TbMsgMetaData;
 
 import javax.net.ssl.SSLException;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
@@ -57,17 +61,24 @@ public class TbMqttNode extends TbAbstractExternalNode {
     protected TbMqttNodeConfiguration mqttNodeConfiguration;
     protected MqttClient mqttClient;
 
+    // Blocking variant, for callers that need the node ready on return; the rule engine uses initAsync
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
+    }
+
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
         super.init(ctx);
-        this.mqttNodeConfiguration = TbNodeUtils.convert(configuration, TbMqttNodeConfiguration.class);
-        try {
-            this.mqttClient = initClient(ctx);
-        } catch (TbNodeException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new TbNodeException(e);
-        }
+        this.mqttNodeConfiguration = loadConfiguration(configuration);
+        return Futures.transform(connectClient(ctx), client -> {
+            this.mqttClient = client;
+            return null;
+        }, MoreExecutors.directExecutor());
+    }
+
+    protected TbMqttNodeConfiguration loadConfiguration(TbNodeConfiguration configuration) throws TbNodeException {
+        return TbNodeUtils.convert(configuration, TbMqttNodeConfiguration.class);
     }
 
     @Override
@@ -105,42 +116,55 @@ public class TbMqttNode extends TbAbstractExternalNode {
         return "Tenant[" + ctx.getTenantId().getId() + "]RuleNode[" + ctx.getSelf().getId().getId() + "]";
     }
 
-    protected MqttClient initClient(TbContext ctx) throws Exception {
-        MqttClientConfig config = new MqttClientConfig(getSslContext());
-        config.setOwnerId(getOwnerId(ctx));
-        if (!StringUtils.isEmpty(mqttNodeConfiguration.getClientId())) {
-            config.setClientId(getClientId(ctx));
-        }
-        config.setCleanSession(mqttNodeConfiguration.isCleanSession());
-        config.setProtocolVersion(mqttNodeConfiguration.getProtocolVersion());
-
-        MqttClientSettings mqttClientSettings = ctx.getMqttClientSettings();
-        config.setRetransmissionConfig(new MqttClientConfig.RetransmissionConfig(
-                mqttClientSettings.getRetransmissionMaxAttempts(),
-                mqttClientSettings.getRetransmissionInitialDelayMillis(),
-                mqttClientSettings.getRetransmissionJitterFactor()
-        ));
-
-        prepareMqttClientConfig(config);
-        MqttClient client = getMqttClient(ctx, config);
-        client.setEventLoop(ctx.getSharedEventLoop());
-        Promise<MqttConnectResult> connectFuture = client.connect(mqttNodeConfiguration.getHost(), mqttNodeConfiguration.getPort());
-        MqttConnectResult result;
+    protected ListenableFuture<MqttClient> connectClient(TbContext ctx) throws TbNodeException {
+        MqttClient client;
         try {
-            result = connectFuture.get(mqttNodeConfiguration.getConnectTimeoutSec(), TimeUnit.SECONDS);
-        } catch (TimeoutException ex) {
+            MqttClientConfig config = new MqttClientConfig(getSslContext());
+            config.setOwnerId(getOwnerId(ctx));
+            if (!StringUtils.isEmpty(mqttNodeConfiguration.getClientId())) {
+                config.setClientId(getClientId(ctx));
+            }
+            config.setCleanSession(mqttNodeConfiguration.isCleanSession());
+            config.setProtocolVersion(mqttNodeConfiguration.getProtocolVersion());
+
+            MqttClientSettings mqttClientSettings = ctx.getMqttClientSettings();
+            config.setRetransmissionConfig(new MqttClientConfig.RetransmissionConfig(
+                    mqttClientSettings.getRetransmissionMaxAttempts(),
+                    mqttClientSettings.getRetransmissionInitialDelayMillis(),
+                    mqttClientSettings.getRetransmissionJitterFactor()
+            ));
+
+            prepareMqttClientConfig(config);
+            client = getMqttClient(ctx, config);
+            client.setEventLoop(ctx.getSharedEventLoop());
+        } catch (TbNodeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TbNodeException(e);
+        }
+        return ctx.executeBlockingInit(() -> connect(client), MqttClient::disconnect);
+    }
+
+    private MqttClient connect(MqttClient client) throws TbNodeException {
+        String hostPort = mqttNodeConfiguration.getHost() + ":" + mqttNodeConfiguration.getPort();
+        Promise<MqttConnectResult> connectFuture = client.connect(mqttNodeConfiguration.getHost(), mqttNodeConfiguration.getPort());
+        try {
+            MqttConnectResult result = connectFuture.get(mqttNodeConfiguration.getConnectTimeoutSec(), TimeUnit.SECONDS);
+            if (!result.isSuccess()) {
+                throw new RuntimeException(String.format("Failed to connect to MQTT broker at %s. Result code is: %s", hostPort, result.getReturnCode()));
+            }
+            return client;
+        } catch (Exception e) {
             connectFuture.cancel(true);
             client.disconnect();
-            String hostPort = mqttNodeConfiguration.getHost() + ":" + mqttNodeConfiguration.getPort();
-            throw new RuntimeException(String.format("Failed to connect to MQTT broker at %s.", hostPort));
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (e instanceof TimeoutException) {
+                throw new TbNodeException(new RuntimeException(String.format("Failed to connect to MQTT broker at %s.", hostPort)));
+            }
+            throw new TbNodeException(e instanceof ExecutionException && e.getCause() instanceof Exception cause ? cause : e);
         }
-        if (!result.isSuccess()) {
-            connectFuture.cancel(true);
-            client.disconnect();
-            String hostPort = mqttNodeConfiguration.getHost() + ":" + mqttNodeConfiguration.getPort();
-            throw new RuntimeException(String.format("Failed to connect to MQTT broker at %s. Result code is: %s", hostPort, result.getReturnCode()));
-        }
-        return client;
     }
 
     private String getClientId(TbContext ctx) throws TbNodeException {

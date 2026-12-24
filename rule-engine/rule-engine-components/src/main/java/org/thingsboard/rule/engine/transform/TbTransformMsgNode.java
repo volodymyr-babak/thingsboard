@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: Copyright The ThingsBoard Authors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Modifications Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.transform;
 
+import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
+import com.google.common.util.concurrent.MoreExecutors;
 import org.thingsboard.rule.engine.api.RuleNode;
 import org.thingsboard.rule.engine.api.ScriptEngine;
 import org.thingsboard.rule.engine.api.TbContext;
@@ -36,11 +39,29 @@ public class TbTransformMsgNode extends TbAbstractTransformNode<TbTransformMsgNo
     private ScriptEngine scriptEngine;
 
     @Override
+    public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
+    }
+
+    // The script compiles without holding the actor thread (with the remote JS executor it's a round trip)
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        config = loadNodeConfiguration(ctx, configuration);
+        String script = ScriptLanguage.TBEL.equals(config.getScriptLang()) ? config.getTbelScript() : config.getJsScript();
+
+        return Futures.transform(
+                ctx.createScriptEngineAsync(config.getScriptLang(), script),
+                engine -> {
+                    scriptEngine = engine;
+                    return null;
+                    },
+                MoreExecutors.directExecutor()
+        );
+    }
+
+    @Override
     protected TbTransformMsgNodeConfiguration loadNodeConfiguration(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
-        var config = TbNodeUtils.convert(configuration, TbTransformMsgNodeConfiguration.class);
-        scriptEngine = ctx.createScriptEngine(config.getScriptLang(),
-                ScriptLanguage.TBEL.equals(config.getScriptLang()) ? config.getTbelScript() : config.getJsScript());
-        return config;
+        return TbNodeUtils.convert(configuration, TbTransformMsgNodeConfiguration.class);
     }
 
     @Override

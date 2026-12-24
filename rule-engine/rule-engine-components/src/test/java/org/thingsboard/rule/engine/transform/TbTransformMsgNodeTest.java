@@ -105,7 +105,7 @@ public class TbTransformMsgNodeTest {
         config.setJsScript("scr");
         TbNodeConfiguration nodeConfiguration = new TbNodeConfiguration(JacksonUtil.valueToTree(config));
 
-        when(ctx.createScriptEngine(ScriptLanguage.JS, "scr")).thenReturn(scriptEngine);
+        when(ctx.createScriptEngineAsync(ScriptLanguage.JS, "scr")).thenReturn(Futures.immediateFuture(scriptEngine));
 
         node = new TbTransformMsgNode();
         node.init(ctx, nodeConfiguration);

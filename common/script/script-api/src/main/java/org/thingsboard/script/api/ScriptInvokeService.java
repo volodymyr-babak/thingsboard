@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright The ThingsBoard Authors
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-FileCopyrightText: Modifications Copyright ThingsBoard, Inc.
+// SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.script.api;
 
 import com.google.common.util.concurrent.ListenableFuture;
@@ -18,5 +19,9 @@ public interface ScriptInvokeService {
     ListenableFuture<Void> release(UUID scriptId);
 
     ScriptLanguage getLanguage();
+
+    default boolean isRemote() {
+        return false;
+    }
 
 }

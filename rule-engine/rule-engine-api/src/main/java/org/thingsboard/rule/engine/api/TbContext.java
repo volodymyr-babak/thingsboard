@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0 AND BUSL-1.1
 package org.thingsboard.rule.engine.api;
 
+import com.google.common.util.concurrent.Futures;
+import com.google.common.util.concurrent.ListenableFuture;
 import io.netty.channel.EventLoopGroup;
 import org.thingsboard.common.util.ExecutorProvider;
 import org.thingsboard.common.util.ListeningExecutor;
@@ -80,6 +82,7 @@ import org.thingsboard.server.dao.widget.WidgetsBundleService;
 
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -381,6 +384,30 @@ public interface TbContext {
     ScriptEngine createJsScriptEngine(String script, String... argNames);
 
     ScriptEngine createScriptEngine(ScriptLanguage scriptLang, String script, String... argNames);
+
+    /**
+     * Creates a script engine for {@link TbNode#initAsync} without waiting for the remote JS executor: there the
+     * compilation is a round trip, and the future completes on the script service's thread, so chain only cheap,
+     * non-blocking work to it. A local compilation (TBEL, Nashorn) takes milliseconds and is waited for, as before, so
+     * the future is already complete and the node starts synchronously. The default implementation compiles synchronously.
+     */
+    default ListenableFuture<ScriptEngine> createScriptEngineAsync(ScriptLanguage scriptLang, String script, String... argNames) {
+        return Futures.immediateFuture(createScriptEngine(scriptLang, script, argNames));
+    }
+
+    /**
+     * Runs a blocking step of {@link TbNode#initAsync}, such as connecting to an external system, off the rule node's
+     * actor thread. Steps running at once are limited per tenant and per server, and a step may wait for
+     * its turn. Cancelling the future interrupts the step; if the step still completes, its result is passed to
+     * {@code onDiscard} to be closed. The default implementation runs the step on the calling thread.
+     */
+    default <T> ListenableFuture<T> executeBlockingInit(Callable<T> step, Consumer<T> onDiscard) {
+        try {
+            return Futures.immediateFuture(step.call());
+        } catch (Exception e) {
+            return Futures.immediateFailedFuture(e);
+        }
+    }
 
     EventService getEventService();
 

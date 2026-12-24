@@ -3,6 +3,7 @@
 package org.thingsboard.rule.engine.integration;
 
 import com.google.common.util.concurrent.FutureCallback;
+import com.google.common.util.concurrent.ListenableFuture;
 import jakarta.annotation.Nullable;
 import org.thingsboard.rule.engine.api.RuleNode;
 import org.thingsboard.rule.engine.api.TbContext;
@@ -32,6 +33,20 @@ public class TbIntegrationDownlinkNode implements TbNode {
 
     @Override
     public void init(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
+        TbNodeUtils.awaitInit(initAsync(ctx, configuration));
+    }
+
+    // Loads the integration from the database: it runs on the rule node init executor, off the actor
+    // thread, so a slow or unavailable database doesn't hold a rule-dispatcher thread
+    @Override
+    public ListenableFuture<Void> initAsync(TbContext ctx, TbNodeConfiguration configuration) {
+        return ctx.executeBlockingInit(() -> {
+            load(ctx, configuration);
+            return null;
+        }, _ -> {});
+    }
+
+    private void load(TbContext ctx, TbNodeConfiguration configuration) throws TbNodeException {
         var config = TbNodeUtils.convert(configuration, TbIntegrationDownlinkConfiguration.class);
         if (config.getIntegrationId() == null) {
             throw new TbNodeException("Integration id is not set in the rule node configuration!");

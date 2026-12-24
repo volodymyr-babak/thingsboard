@@ -108,8 +108,8 @@ public class TbLogNodeTest {
         node.init(ctx, tbNodeConfiguration);
 
         assertThat(node.isStandard(config)).as("Script is standard for language " + scriptLanguage).isTrue();
-        verify(node, never()).createScriptEngine(any(), any());
-        verify(ctx, never()).createScriptEngine(any(), anyString());
+        verify(node, never()).createScriptEngineAsync(any(), any());
+        verify(ctx, never()).createScriptEngineAsync(any(), anyString());
 
     }
 
@@ -122,8 +122,8 @@ public class TbLogNodeTest {
         node.init(ctx, tbNodeConfiguration);
 
         assertThat(node.isStandard(config)).as("Script is standard for language JS").isTrue();
-        verify(node, never()).createScriptEngine(any(), any());
-        verify(ctx, never()).createScriptEngine(any(), anyString());
+        verify(node, never()).createScriptEngineAsync(any(), any());
+        verify(ctx, never()).createScriptEngineAsync(any(), anyString());
     }
 
     @Test
@@ -138,8 +138,8 @@ public class TbLogNodeTest {
         configJs.setJsScript(configJs.getJsScript() + " // This is JS script " + UUID.randomUUID());
         TbLogNode node = new TbLogNode();
         TbContext ctx = mock(TbContext.class);
-        node.createScriptEngine(ctx, configJs);
-        verify(ctx).createScriptEngine(ScriptLanguage.JS, configJs.getJsScript());
+        node.createScriptEngineAsync(ctx, configJs);
+        verify(ctx).createScriptEngineAsync(ScriptLanguage.JS, configJs.getJsScript());
         verifyNoMoreInteractions(ctx);
     }
 
@@ -150,8 +150,8 @@ public class TbLogNodeTest {
         configTbel.setTbelScript(configTbel.getTbelScript() + " // This is TBEL script " + UUID.randomUUID());
         TbLogNode node = new TbLogNode();
         TbContext ctx = mock(TbContext.class);
-        node.createScriptEngine(ctx, configTbel);
-        verify(ctx).createScriptEngine(ScriptLanguage.TBEL, configTbel.getTbelScript());
+        node.createScriptEngineAsync(ctx, configTbel);
+        verify(ctx).createScriptEngineAsync(ScriptLanguage.TBEL, configTbel.getTbelScript());
         verifyNoMoreInteractions(ctx);
     }
 
