@@ -168,6 +168,7 @@ class RuleNodeInitExecutorTest {
     void stepWaitsInLineForItsTenantsSlotAndRunsWhenOneFrees() throws Exception {
         executor = new RuleNodeInitExecutor(10, 1, 60_000);
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> executor.tenantPermits(TENANT_A).availablePermits() == 0); // the blocked step holds the slot
 
         ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});
 
@@ -182,6 +183,7 @@ class RuleNodeInitExecutorTest {
     void stepWaitsInLineForAServerSlotAndRunsWhenOneFrees() throws Exception {
         executor = new RuleNodeInitExecutor(1, 1, 60_000);
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> executor.serverPermits().availablePermits() == 0); // the blocked step holds the slot
 
         ListenableFuture<String> otherTenant = executor.submit(TENANT_B, () -> "late", value -> {});
 
@@ -196,6 +198,7 @@ class RuleNodeInitExecutorTest {
         executor = new RuleNodeInitExecutor(10, 1, 0); // init_timeout_ms: 0 disables the limit
         executor.submit(TENANT_A, () -> blockedStep(new AtomicInteger()), value -> {});
         Semaphore tenant = executor.tenantPermits(TENANT_A);
+        await().atMost(5, TimeUnit.SECONDS).until(() -> tenant.availablePermits() == 0); // the blocked step holds the slot
 
         ListenableFuture<String> cancelled = executor.submit(TENANT_A, () -> "never", value -> {});
         ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "late", value -> {});

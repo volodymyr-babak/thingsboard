@@ -40,13 +40,17 @@ public class RuleEngineAsyncInitTimeoutSqlIntegrationTest extends AbstractRuleEn
         // the node's own 60 s connect timeout is longer than the 3 s init timeout: only the actor's timeout can end the start
         RuleNodeId nodeId = createRuleChain("Outlives the init timeout", false,
                 List.of(mqttNode("MQTT", broker, HANGING_CONNECT_TIMEOUT_SEC))).getFirstRuleNodeId();
-        awaitAtMost(() -> broker.accepted() >= 1);
+        // creating the chain may start the node twice: count only once a single connect has stayed open for a moment
+        Awaitility.await().atMost(TIMEOUT, TimeUnit.SECONDS).during(500, TimeUnit.MILLISECONDS)
+                .until(() -> broker.accepted() >= 1 && openConnections(broker) == 1);
+        int acceptedBefore = broker.accepted();
+        int closedBefore = broker.closed();
 
         EventInfo failed = awaitFailedStart(nodeId);
         assertThat(failed.getBody().get("error").asText()).contains(INIT_TIMEOUT_ERROR);
 
-        // the cancelled start's connection is closed, and the retry connects again
-        awaitAtMost(() -> broker.closed() >= 1 && broker.accepted() >= 2);
+        // the timed-out start's connection is closed, and the retry connects again
+        awaitAtMost(() -> broker.closed() > closedBefore && broker.accepted() > acceptedBefore);
     }
 
     @Test
@@ -57,8 +61,7 @@ public class RuleEngineAsyncInitTimeoutSqlIntegrationTest extends AbstractRuleEn
                 mqttNode("MQTT 1", broker, HANGING_CONNECT_TIMEOUT_SEC),
                 mqttNode("MQTT 2", broker, HANGING_CONNECT_TIMEOUT_SEC)));
         awaitAtMost(() -> broker.accepted() >= 1);
-        // never more than one connect open at a time (creating the chain may start a node twice, so not an exact count)
-        Awaitility.await().during(1, TimeUnit.SECONDS).atMost(2, TimeUnit.SECONDS).until(() -> openConnections(broker) <= 1);
+        // (the per-tenant limit itself is checked deterministically in RuleNodeInitExecutorTest)
 
         // both starts end at the init timeout instead of waiting for their 60 s connects. The waiting one may report the
         // executor's slot error or the actor's timeout: both deadlines come from the same setting and start almost together
