@@ -275,10 +275,9 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         init.cancel(false); // a timeout: the initialization may still be running
         destroyQuietly(node);
         Exception e = asException(msg.error());
-        if (e instanceof TimeoutException) {
-            // the event tenants see says what happened; the settings involved are for the server's operators only
-            log.warn("[{}][{}] Rule node initialization timed out. If this happens often, check actors.rule.node.init_timeout_ms " +
-                    "and the actors.rule.node.init_executor limits", tenantId, entityId);
+        if (e instanceof TimeoutException && initRetryAttempt == 0) {
+            log.warn("[{}][{}][{}] Rule node initialization timed out (further timeouts are logged only as retries). Check " +
+                    "actors.rule.node.init_timeout_ms and the actors.rule.node.init_executor limits", tenantId, entityId, getComponentName());
         }
         boolean asyncResult = true;
         scheduleRetry(e, "Failed to initialize rule node", asyncResult);
