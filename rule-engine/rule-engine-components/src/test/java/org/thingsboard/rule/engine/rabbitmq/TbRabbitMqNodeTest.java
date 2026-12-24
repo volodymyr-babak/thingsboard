@@ -375,6 +375,21 @@ public class TbRabbitMqNodeTest {
     }
 
     @Test
+    public void givenStartCancelledBeforeTheSocketIsCreated_whenSocketIsConfigured_thenClosesIt() throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        given(ctxMock.executeBlockingInit(any(), any())).willReturn(SettableFuture.create());
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+
+        init.cancel(false); // e.g. while the step resolves the broker's host name
+
+        Socket socket = mock(Socket.class);
+        factory.getSocketConfigurator().configure(socket); // the step goes on and creates its socket afterwards
+
+        then(socket).should().close(); // so its handshake can't hold the step's permits
+    }
+
+    @Test
     public void givenStartCompleted_whenSocketsAreConfiguredLater_thenTheyAreNotTouched() throws Exception {
         ConnectionFactory factory = new ConnectionFactory();
         willAnswer(invocation -> factory).given(node).getConnectionFactory();

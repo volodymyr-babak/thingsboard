@@ -81,14 +81,18 @@ public class TbRabbitMqNode extends TbAbstractExternalNode {
         return init;
     }
 
-    // amqp-client waits for the broker's handshake without reacting to interrupts, so cancelling the start (init timeout,
-    // update, stop) wouldn't end the connect: closing its socket does
     private static void closeSocketIfCancelled(ConnectionFactory factory, ListenableFuture<?> init) {
         AtomicReference<Socket> socket = new AtomicReference<>();
-        factory.setSocketConfigurator(SocketConfigurators.defaultConfigurator().andThen(socket::set));
+        factory.setSocketConfigurator(SocketConfigurators.defaultConfigurator().andThen(s -> {
+            socket.set(s);
+            if (init.isCancelled()) {
+                closeQuietly(s);
+            }
+        }));
         init.addListener(() -> {
-            if (init.isCancelled() && socket.get() != null) {
-                closeQuietly(socket.get());
+            Socket s = socket.get();
+            if (init.isCancelled() && s != null) {
+                closeQuietly(s);
             }
         }, MoreExecutors.directExecutor());
     }
