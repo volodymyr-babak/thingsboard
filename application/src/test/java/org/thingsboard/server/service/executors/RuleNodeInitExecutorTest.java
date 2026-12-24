@@ -14,6 +14,7 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -230,6 +231,24 @@ class RuleNodeInitExecutorTest {
         release.countDown();
         // a leaked tenant B slot would keep this one waiting
         assertThat(next.get(5, TimeUnit.SECONDS)).isEqualTo("ok");
+    }
+
+    @Test
+    void stepWaitingForItsTenantsSlotIsNotOvertakenByAStepThatArrivesLater() throws Exception {
+        executor = new RuleNodeInitExecutor(10, 1, 60_000);
+        Semaphore tenant = executor.tenantPermits(TENANT_A);
+        tenant.acquire(); // the tenant's only slot, held as by a connect in progress
+
+        ListenableFuture<String> waiting = executor.submit(TENANT_A, () -> "waiting", value -> {});
+        await().atMost(5, TimeUnit.SECONDS).until(() -> tenant.getQueueLength() == 1);
+
+        tenant.release();
+        // a step arriving right at the release (e.g. the tenant's next retry to a broker that is down) must not take the
+        // freed slot ahead of the step already waiting: a non-fair semaphore would let it through
+        boolean overtaken = tenant.tryAcquire(0, TimeUnit.MILLISECONDS);
+
+        assertThat(overtaken).isFalse();
+        assertThat(waiting.get(5, TimeUnit.SECONDS)).isEqualTo("waiting");
     }
 
     @Test

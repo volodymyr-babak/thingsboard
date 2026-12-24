@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: BUSL-1.1
 package org.thingsboard.server.service.executors;
 
+import com.google.common.collect.MapMaker;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.SettableFuture;
-import com.google.common.util.concurrent.Striped;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.thingsboard.server.common.data.id.TenantId;
 
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -35,21 +36,17 @@ import java.util.function.Consumer;
 @Component
 public class RuleNodeInitExecutor {
 
-    // Semaphores are created on first use and weakly held: one stays alive only while a step waits for or holds its permits,
-    // so memory follows the tenants initializing nodes right now. With this many stripes, two tenants initializing at the
-    // same moment practically never share one (a fixed set of 1024 would put ~100 PaaS tenants under one limit).
-    private static final int TENANT_STRIPES = 1 << 20;
-
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("rule-node-init-", 0).factory());
     private final Semaphore serverPermits;
-    private final Striped<Semaphore> tenantPermits;
+    private final ConcurrentMap<TenantId, Semaphore> tenantPermits = new MapMaker().weakValues().makeMap();
+    private final int maxConcurrentPerTenant;
     private final long maxWaitMs;
 
     public RuleNodeInitExecutor(@Value("${actors.rule.node.init_executor.max_concurrent:256}") int maxConcurrent,
                                 @Value("${actors.rule.node.init_executor.max_concurrent_per_tenant:32}") int maxConcurrentPerTenant,
                                 @Value("${actors.rule.node.init_timeout_ms:120000}") long maxWaitMs) {
         this.serverPermits = new Semaphore(Math.max(1, maxConcurrent), true);
-        this.tenantPermits = Striped.lazyWeakSemaphore(TENANT_STRIPES, Math.max(1, maxConcurrentPerTenant));
+        this.maxConcurrentPerTenant = Math.max(1, maxConcurrentPerTenant);
         this.maxWaitMs = maxWaitMs; // effectively backstop
     }
 
@@ -65,7 +62,7 @@ public class RuleNodeInitExecutor {
      * A step must end when it is interrupted, or have its own timeout: its permits are released only when it returns.
      */
     public <T> ListenableFuture<T> submit(TenantId tenantId, Callable<T> step, Consumer<T> onDiscard) {
-        Semaphore tenant = tenantPermits.get(tenantId);
+        Semaphore tenant = tenantPermits(tenantId);
         SettableFuture<T> result = SettableFuture.create();
 
         Future<?> running = executor.submit(() -> {
@@ -124,6 +121,10 @@ public class RuleNodeInitExecutor {
         } catch (Exception e) {
             log.warn("Failed to discard the result of a cancelled rule node initialization step", e);
         }
+    }
+
+    Semaphore tenantPermits(TenantId tenantId) {
+        return tenantPermits.computeIfAbsent(tenantId, id -> new Semaphore(maxConcurrentPerTenant, true));
     }
 
     @PreDestroy
